@@ -22,6 +22,8 @@
 # P4d/P2-13: bench-тесты DSP (phono_dsp_test.c) собираются по флагу
 # CONFIG_PHONO_DSP_TEST (main/Kconfig.projbuild, дефолт y — поведение прежнее;
 # выключение убирает ~7 КБ из прошивки). Вызовов phono_run_all_tests() в коде нет.
+
+set(APP_VERSION "v3.11-p4e")
 set(PHONO_TEST_SRC "")
 if(CONFIG_PHONO_DSP_TEST)
     list(APPEND PHONO_TEST_SRC "phono_dsp_test.c")
@@ -56,13 +58,18 @@ idf_component_register(
         # Спектроанализатор
         spectrum.c
         spectrum_fft.c
+        # VU-метры
+        vu_meter.c
+        effects.c
         # Кириллические шрифты (Noto Sans, латиница+кириллица, 4bpp):
         "ui_font_ru_16.c"
         "ui_font_ru_28.c"
         "ui_font_ru_40.c"
     INCLUDE_DIRS
         "."
+        "managed_components/lvgl__lvgl/include"
     REQUIRES
+        lvgl
         # --- штатные компоненты IDF (короткие имена) ---
         esp_driver_i2c              # driver/i2c_master.h
         esp_driver_i2s              # driver/i2s_std.h

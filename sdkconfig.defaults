@@ -53,3 +53,5 @@ CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 
 # P4d/P2-13: bench-тесты фоно-DSP в прошивке (минус ~7 КБ, если выключить)
 CONFIG_PHONO_DSP_TEST=y
+
+CONFIG_APP_VERSION="v3.11-p4e"

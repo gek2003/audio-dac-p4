@@ -34,3 +34,6 @@ cmake_minimum_required(VERSION 3.16)
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 
 project(es9039q2m_audio_player)
+
+set(APP_NAME "es9039q2m_audio_player")
+set(APP_VERSION "v3.11-p4e")
