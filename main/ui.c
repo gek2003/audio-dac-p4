@@ -33,6 +33,7 @@
 #include "stations.h"
 #include "nvs.h"
 #include "driver/jpeg_decode.h"        /* аппаратный JPEG-декодер P4 (esp_driver_jpeg) */
+#include "spectrum.h"
 
 #include <dirent.h>
 #include <sys/stat.h>
@@ -59,8 +60,8 @@ enum {
     STR_PLAYING, STR_USB_HOST, STR_UP, STR_PLAYLIST_OPEN, STR_TRACK,
     STR_RADIO, STR_ST_NAME, STR_ST_ADD, STR_ST_EMPTY, STR_ST_NOTHTTP,
     STR_SCAN, STR_SCANNING, STR_HIDDEN, STR_BL_TIMEOUT,
-    STR_STANDBY, STR_STANDBY_PLAYING, STR_COUNT
-};
+    STR_STANDBY, STR_STANDBY_PLAYING, STR_SPECTRUM, STR_COUNT
+} str_id_t;
 
 static const char *const S[STR_COUNT][2] = {
     [STR_HOME]      = { "Home",        "Главный" },
@@ -104,6 +105,7 @@ static const char *const S[STR_COUNT][2] = {
     [STR_STANDBY]   = { "Standby (screen + Wi-Fi)", "Спящий режим (экран + Wi-Fi)" },
     [STR_STANDBY_PLAYING] = { "Wi-Fi stays on while radio is playing",
                               "Радио играет — Wi-Fi не выключаем" },
+    [STR_SPECTRUM]  = { "Spectrum", "Спектр"},
 };
 
 static ui_lang_t s_lang = UI_LANG_RU;
@@ -1230,6 +1232,11 @@ static void build_radio(lv_obj_t *c)
     make_button(c, S[STR_ST_ADD][s_lang], 40, 186, 300, on_radio_add);
 
     radio_refresh();
+}
+
+// Функция создания вкладки
+void build_spectrum(lv_obj_t *parent) {
+    spectrum_create(parent);
 }
 
 /* --- построение экранов -------------------------------------------------- */

@@ -36,6 +36,7 @@
 #include "esp_check.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "spectrum.h"
 
 static const char *TAG = "i2s_out";
 
@@ -136,6 +137,8 @@ esp_err_t i2s_out_apply_fs(uint32_t fs)
  * для HTTP-потоков пауза реализуется через mute DAC, а не здесь. */
 esp_err_t i2s_out_write(const void *pcm, size_t bytes)
 {
+    // Перед записью в I2S
+    spectrum_feed_pcm(pcm, bytes, s_i2s.fs);
     if (s_i2s.tx == NULL) {
         return ESP_ERR_INVALID_STATE;
     }

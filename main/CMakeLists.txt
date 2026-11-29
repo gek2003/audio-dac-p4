@@ -53,6 +53,9 @@ idf_component_register(
         "ui_display.c"
         "ui_touch.c"
         "main.c"
+        # Спектроанализатор
+        spectrum.c
+        spectrum_fft.c
         # Кириллические шрифты (Noto Sans, латиница+кириллица, 4bpp):
         "ui_font_ru_16.c"
         "ui_font_ru_28.c"
