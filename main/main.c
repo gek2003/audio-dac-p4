@@ -48,8 +48,6 @@
 
 static const char *TAG = "main";
 
-#define APP_VERSION "v3.11-p4e"
-
 /* Пины I²C борта Waveshare ESP32-P4-WIFI6: SDA=GPIO7, SCL=GPIO8.
  * На этой же шине сидит тач дисплея GT911 (0x5D/0x14) — см. ui_touch_init(). */
 #define MAIN_I2C_SDA_GPIO   GPIO_NUM_7
