@@ -270,7 +270,7 @@ dependencies:
       - if: idf_version >=5.5 && $CONFIG{LV_USE_LZ4} == True && $CONFIG{LV_USE_LZ4_INTERNAL} == False
       version: ^1.10.0
     source:
-      registry_url: https://components.espressif.com/
+      registry_url: https://components.espressif.com
       type: service
     version: 9.6.0~1
   waveshare/esp_lcd_hx8394:
@@ -302,8 +302,7 @@ direct_dependencies:
 - espressif/esp_wifi_remote
 - espressif/usb_host_msc
 - idf
-- lvgl/lvgl
 - waveshare/esp_lcd_hx8394
-manifest_hash: 31bf6726f4ea150e0c745247a1c93b370b5b952f08d62cd2303f6f86aa30aef0
+manifest_hash: b3b449b8f90cf1da716af9ad9446fe1063df2a39e2364afcc997f4b9c5755956
 target: esp32p4
 version: 3.0.0

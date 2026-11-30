@@ -36,7 +36,9 @@
 #include "esp_check.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include <math.h>
 #include "spectrum.h"
+#include "ui.h"
 
 static const char *TAG = "i2s_out";
 
@@ -135,10 +137,48 @@ esp_err_t i2s_out_apply_fs(uint32_t fs)
  * При паузе (i2s_out_set_paused(true)) запись не идёт: DMA досиграет свои
  * буферы и auto_clear даст тишину; декодер, стоящий в этой точке, ждёт —
  * для HTTP-потоков пауза реализуется через mute DAC, а не здесь. */
+/* --- уровни для VU-метров: RMS по каналам (int32 stereo) ------------------ */
+
+/* DoP: упаковка слова [маркер(8)][байт DSD(8)][0x00][0x00] (см. dsd_read_dop),
+ * маркер меняется каждые 256 фреймов: ((frame_cnt / 256) & 1) ? 0xFA : 0x05.
+ * Поэтому маркеры 0x05/0xFA ЧЕРЕДУЮТСЯ НЕ В СОСЕДНИХ СЛОВАХ, а между группами
+ * по 256 фреймов — проверка чередования в соседних словах на реальном DoP
+ * никогда не срабатывает, и уровни VU замирают на мусорной константе.
+ * Критерий DoP: в каждом из первых четырёх слов старший байт 0x05/0xFA,
+ * младшие 16 бит нули (в реальном PCM такое сочетание практически невозможно).
+ * RMS по DoP-фреймам не считаем — уровни в UI погаснут по тайм-ауту 150 мс. */
+static bool is_dop_frames(const int32_t *pcm, size_t frames)
+{
+    if (frames < 4) return false;
+    for (int i = 0; i < 4; i++) {
+        uint8_t m = (uint8_t)(pcm[i] >> 24);
+        if ((m != 0x05 && m != 0xFA) || (pcm[i] & 0x00FFFF)) return false;
+    }
+    return true;
+}
+
+/* Вызывается из аудио-таска (i2s_out_write). 32-битные записи float из
+ * таска в LVGL-таск атомарны на P4 — буферизации не требуется. */
+static void vu_rms_compute(const int32_t *pcm, size_t bytes)
+{
+    size_t frames = bytes / (2 * sizeof(int32_t));
+    if (frames == 0) return;
+    if (is_dop_frames(pcm, frames)) return;   /* уровни спадут по тайм-ауту в UI */
+
+    double sl = 0.0, sr = 0.0;
+    for (size_t i = 0; i < frames; i++) {
+        double l = (double)pcm[2 * i]     * (1.0 / 2147483648.0);
+        double r = (double)pcm[2 * i + 1] * (1.0 / 2147483648.0);
+        sl += l * l; sr += r * r;
+    }
+    ui_vu_set_levels((float)sqrt(sl / frames), (float)sqrt(sr / frames));
+}
+
 esp_err_t i2s_out_write(const void *pcm, size_t bytes)
 {
     // Перед записью в I2S
     spectrum_feed_pcm(pcm, bytes, s_i2s.fs);
+    vu_rms_compute((const int32_t *)pcm, bytes);
     if (s_i2s.tx == NULL) {
         return ESP_ERR_INVALID_STATE;
     }

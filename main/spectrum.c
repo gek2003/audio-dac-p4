@@ -59,6 +59,7 @@ typedef struct {
 } sp_t;
 
 static sp_t s;
+static lv_timer_t *s_timer;      /* такт отображения; гасим при пересоздании */
 
 /* ---------- цвета ---------- */
 
@@ -326,6 +327,12 @@ void spectrum_create(lv_obj_t *parent)
     s.w = lv_display_get_horizontal_resolution(d);
     s.h = lv_display_get_vertical_resolution(d);
 
+    /* повторное создание (смена языка -> ui_rebuild): гасим старый таймер
+     * и освобождаем старый буфер — иначе таймер рисует в новый canvas,
+     * а PSRAM утекает полный экран за каждый цикл */
+    if (s_timer != NULL) { lv_timer_del(s_timer); s_timer = NULL; }
+    if (s.buf != NULL) { heap_caps_free(s.buf); s.buf = NULL; }
+
     s.area_top = SP_V_MARGIN;
     s.area_bot = s.h - SP_V_MARGIN - 1;
     s.pal_h    = s.area_bot - s.area_top + 1;
@@ -345,7 +352,7 @@ void spectrum_create(lv_obj_t *parent)
                          (LV_COLOR_DEPTH == 16) ? LV_COLOR_FORMAT_RGB565
                                                 : LV_COLOR_FORMAT_XRGB8888);
     lv_obj_set_pos(s.cv, 0, 0);
-    lv_obj_add_flag(s.cv, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_clickable(s.cv, true);
     lv_obj_add_event_cb(s.cv, tap_cb, LV_EVENT_CLICKED, NULL);
 
     s.mode = mode_load();
@@ -353,7 +360,7 @@ void spectrum_create(lv_obj_t *parent)
     reset_bands();
     redraw_all();
 
-    lv_timer_create(tick_cb, SP_TICK_MS, NULL);
+    s_timer = lv_timer_create(tick_cb, SP_TICK_MS, NULL);
 }
 
 /* ---------- лог-раскладка FFT по полосам ---------- */

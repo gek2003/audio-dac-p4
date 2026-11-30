@@ -58,5 +58,10 @@ typedef struct {
 /* bus — та же I2C-шина, что и для ЦАПа (GT911 сидит на ней же, 0x5D/0x14). */
 esp_err_t ui_init(i2c_master_bus_handle_t bus, const ui_hooks_t *hooks);
 
+/* Уровни каналов 0..1 для VU-метров (вкладка «Спектр»).
+ * Вызывается из аудио-тракта (i2s_out.c); безопасно вызывать до ui_init —
+ * значения просто сохраняются. */
+void ui_vu_set_levels(float left, float right);
+
 void ui_set_lang(ui_lang_t lang);
 ui_lang_t ui_get_lang(void);
