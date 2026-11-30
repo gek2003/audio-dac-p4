@@ -34,6 +34,7 @@
 #include "nvs.h"
 #include "driver/jpeg_decode.h"        /* аппаратный JPEG-декодер P4 (esp_driver_jpeg) */
 #include "spectrum.h"
+#include "vu_meter.h"
 
 #include <dirent.h>
 #include <sys/stat.h>
@@ -1234,9 +1235,168 @@ static void build_radio(lv_obj_t *c)
     radio_refresh();
 }
 
+/* --- VU-метры (вкладка «Спектр», ПОД спектроанализатором) ----------------- */
+
+#define VU_STRIP_H   180
+#define GAUGE_W      600
+#define NEEDLE_W     110
+#define NEEDLE_H     10
+#define VU_AXIS_Y    (VU_STRIP_H - 30)
+#define VU_OVER_TH   0.70f     /* порог перегрузки, ≈ -3 dBFS RMS (по сырому RMS) */
+#define VU_GAIN      3.0f      /* масштаб отображения: позиция = rms * VU_GAIN, клип по 1.0.
+                             * x3: Stop (RMS -17.5 dBFS, 0.133 raw) даёт ~40% шкалы — средняя треть,
+                             * как у механических VU; перегрузка ниже считается по сырому RMS */
+
+static lv_obj_t *s_needle_l, *s_needle_r;
+static lv_timer_t *s_vu_timer;
+static float s_lvl_l, s_lvl_r;    /* цель 0..1, приходит из аудио-тракта */
+static float s_pos_l, s_pos_r;    /* текущее положение стрелки 0..1 */
+static uint32_t s_lvl_upd;        /* тик последнего ui_vu_set_levels() */
+static uint32_t s_blink_start;    /* старт последнего мерцания */
+
+/* Спрайт стрелки: горизонтальная, смотрит ВПРАВО (0°), ARGB8888
+ * (альфа обязательна: без неё не работают ни вращение, ни recolor).
+ * Генерируется один раз в RAM, общий для обеих стрелок (~4,4 КБ). */
+static lv_image_dsc_t s_needle_dsc;
+static uint8_t s_needle_buf[NEEDLE_W * NEEDLE_H * 4];
+
+static void needle_sprite_init(void)
+{
+    uint32_t *px = (uint32_t *)s_needle_buf;
+    for (int y = 0; y < NEEDLE_H; y++) {
+        for (int x = 0; x < NEEDLE_W; x++) {
+            int cx = y - NEEDLE_H / 2;
+            int hw = 4;                                       /* половина ширины тела */
+            if (x > NEEDLE_W - 30) hw = 4 * (NEEDLE_W - x) / 30;  /* сужение к острию */
+            uint32_t a = ((cx < 0 ? -cx : cx) <= hw) ? 0xFFu : 0u;
+            px[y * NEEDLE_W + x] = (a << 24) | 0xFFFFFFu;     /* белый — перекрасим recolor'ом */
+        }
+    }
+    memset(&s_needle_dsc, 0, sizeof(s_needle_dsc));
+    s_needle_dsc.header.w  = NEEDLE_W;
+    s_needle_dsc.header.h  = NEEDLE_H;
+    s_needle_dsc.header.cf = LV_COLOR_FORMAT_ARGB8888;
+    s_needle_dsc.data      = s_needle_buf;
+    s_needle_dsc.data_size = sizeof(s_needle_buf);
+}
+
+/* lv_image_set_rotation документирован для 0..3600 — нормализуем */
+static int32_t vu_norm(int32_t a)
+{
+    a %= 3600;
+    if (a < 0) a += 3600;
+    return a;
+}
+
+static lv_obj_t *build_vu_gauge(lv_obj_t *parent, const char *label, lv_coord_t x)
+{
+    lv_obj_t *dial = lv_obj_create(parent);
+    lv_obj_remove_style_all(dial);
+    lv_obj_set_pos(dial, x, 0);
+    lv_obj_set_size(dial, GAUGE_W, VU_STRIP_H);
+    lv_obj_set_clickable(dial, false);
+    lv_obj_set_scrollable(dial, false);
+
+    int32_t ax = GAUGE_W / 2, ay = VU_AXIS_Y;    /* ось стрелки */
+
+    /* шкала: дуга -135..-45° (в LVGL-углах 225..315 через верх) */
+    lv_obj_t *arc = lv_arc_create(dial);
+    lv_obj_remove_style_all(arc);
+    lv_obj_set_size(arc, 220, 220);
+    lv_obj_set_pos(arc, ax - 110, ay - 110);
+    lv_arc_set_bg_angles(arc, 225, 315);
+    lv_obj_set_style_arc_width(arc, 5, LV_PART_MAIN);
+    lv_obj_set_style_arc_color(arc, lv_color_hex(0x404040), LV_PART_MAIN);
+    add_glow_effect(arc);                        /* свечение на шкале, не на стрелке */
+
+    lv_obj_t *lb = lv_label_create(dial);
+    lv_obj_set_style_text_font(lb, f_norm(), 0);
+    lv_label_set_text(lb, label);
+    lv_obj_align(lb, LV_ALIGN_BOTTOM_MID, 0, -4);
+
+    lv_obj_t *needle = create_needle(dial, &s_needle_dsc, ax, ay);
+    needle_set_normal_color(needle, lv_color_hex(0xE0E0E0));
+    return needle;
+}
+
+static void vu_tick(lv_timer_t *t);   /* forward: используется ниже */
+
+static void build_vu_strip(lv_obj_t *tab)
+{
+    needle_sprite_init();
+
+    lv_obj_t *strip = lv_obj_create(tab);
+    lv_obj_remove_style_all(strip);
+    lv_obj_set_size(strip, UI_W, VU_STRIP_H);
+    lv_obj_align(strip, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_obj_set_clickable(strip, false);   /* тап уйдёт на canvas спектра */
+
+    s_needle_l = build_vu_gauge(strip, "L", 40);
+    s_needle_r = build_vu_gauge(strip, "R", UI_W / 2 + 20);
+
+    if (s_vu_timer == NULL)
+        s_vu_timer = lv_timer_create(vu_tick, 50, NULL);   /* 20 Гц */
+}
+
+static void vu_tick(lv_timer_t *t)
+{
+    (void)t;
+    uint32_t now = lv_tick_get();
+
+    /* поток остановился (пауза файлов, Native DSD) — цель гаснет к нулю,
+     * иначе стрелка навсегда зависнет на последнем уровне */
+    if (now - s_lvl_upd > 150) {
+        s_lvl_l = (s_lvl_l > 0.003f) ? s_lvl_l * 0.85f : 0.0f;
+        s_lvl_r = (s_lvl_r > 0.003f) ? s_lvl_r * 0.85f : 0.0f;
+    }
+
+    /* баллистика VU: быстрый подъём, медленный спад.
+     * VU_GAIN — только на отображение: сырое RMS реальной музыки (-14..-18 dBFS)
+     * без масштаба живёт у левого края шкалы. Перегрузка ниже — по сырому RMS. */
+    float tl = s_lvl_l * VU_GAIN; if (tl > 1.0f) tl = 1.0f;
+    float tr = s_lvl_r * VU_GAIN; if (tr > 1.0f) tr = 1.0f;
+    s_pos_l += (tl - s_pos_l) * ((tl > s_pos_l) ? 0.55f : 0.12f);
+    s_pos_r += (tr - s_pos_r) * ((tr > s_pos_r) ? 0.55f : 0.12f);
+
+    /* сектор шкалы -135..-45°: 0% — влево-вверх, 100% — вправо-вверх */
+    lv_image_set_rotation(s_needle_l, vu_norm(VU_DEG(-135.0f + 90.0f * s_pos_l)));
+    lv_image_set_rotation(s_needle_r, vu_norm(VU_DEG(-135.0f + 90.0f * s_pos_r)));
+
+    bool over_l = s_lvl_l > VU_OVER_TH, over_r = s_lvl_r > VU_OVER_TH;
+    /* пока идёт мерцание — recolor не трогаем, чтобы не перебить его фазы */
+    if (now - s_blink_start > 700) {
+        needle_set_alarm_color(s_needle_l, over_l);
+        needle_set_alarm_color(s_needle_r, over_r);
+    }
+    if (now - s_blink_start > 1000 && (over_l || over_r)) {
+        s_blink_start = now;
+        if (over_l) overload_blink_effect(s_needle_l);
+        if (over_r) overload_blink_effect(s_needle_r);
+    }
+}
+
+void ui_vu_set_levels(float left, float right)
+{
+    if (left  < 0) { left  = 0; }
+    if (left  > 1) { left  = 1; }
+    if (right < 0) { right = 0; }
+    if (right > 1) { right = 1; }
+    s_lvl_l = left;
+    s_lvl_r = right;
+    s_lvl_upd = lv_tick_get();
+}
+
+/* гасим таймер до удаления вкладок (ui_rebuild -> lv_obj_clean) */
+static void vu_teardown(void)
+{
+    if (s_vu_timer != NULL) { lv_timer_del(s_vu_timer); s_vu_timer = NULL; }
+    s_needle_l = s_needle_r = NULL;
+}
+
 // Функция создания вкладки
 void build_spectrum(lv_obj_t *parent) {
     spectrum_create(parent);
+    build_vu_strip(parent);                         /* метры ПОСЛЕ спектроанализатора */
 }
 
 /* --- построение экранов -------------------------------------------------- */
@@ -1488,6 +1648,8 @@ static void build_settings(lv_obj_t *c)
 
 static void ui_rebuild(void)
 {
+    vu_teardown();   /* таймер VU — до lv_obj_clean, иначе дернёт висячие стрелки */
+
     lv_obj_t *root = lv_screen_active();
     lv_obj_clean(root);
     lv_obj_set_style_bg_color(root, lv_color_hex(0x101418), LV_PART_MAIN);
@@ -1503,6 +1665,7 @@ static void ui_rebuild(void)
     build_settings(lv_tabview_add_tab(tv, S[STR_SETTINGS][s_lang]));
     build_network(lv_tabview_add_tab(tv, S[STR_NETWORK][s_lang]));
     build_files(lv_tabview_add_tab(tv, S[STR_FILES][s_lang]));
+    build_spectrum(lv_tabview_add_tab(tv, S[STR_SPECTRUM][s_lang]));   /* 8-я вкладка */
 }
 
 /* --- публичный API ------------------------------------------------------- */

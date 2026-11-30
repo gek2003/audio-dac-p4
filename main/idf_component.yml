@@ -24,7 +24,6 @@ dependencies:
   espressif/esp_audio_codec: "~2.6"
 
   # Графическая оболочка (LVGL 9, горизонтально 1280x720):
-  lvgl/lvgl: "^9"
   espressif/esp_lvgl_port: "^2"
   espressif/esp_lcd_touch_gt911: "^1"    # тач GT911 (тянет esp_lcd_touch)
   waveshare/esp_lcd_hx8394: "^2.1"       # дисплей HX8394, MIPI-DSI 2 lane

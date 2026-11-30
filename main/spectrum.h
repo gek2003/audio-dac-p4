@@ -14,6 +14,7 @@ typedef enum {
 void      spectrum_create(lv_obj_t *parent);
 void      spectrum_set_mode(sp_mode_t mode);
 sp_mode_t spectrum_get_mode(void);
+
 int       spectrum_bands_per_channel(void);
 
 /* Уровни полос 0..1. mono: mono[248]; stereo: left[122], right[122].

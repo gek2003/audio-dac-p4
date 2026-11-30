@@ -4,11 +4,7 @@
  * Opts: --font /tmp/NotoSans-Regular.ttf --size 40 --bpp 4 --format lvgl --force-fast-kern-format --range 0x20-0x7F,0x400-0x4FF,0x2010-0x2026,0x2116,0x2212,0xAB,0xBB -o ui_font_ru_40.c --lv-include lvgl.h --lv-font-name ui_font_ru_40
  ******************************************************************************/
 
-#ifdef LV_LVGL_H_INCLUDE_SIMPLE
 #include "lvgl.h"
-#else
-#include "lvgl.h"
-#endif
 
 #ifndef UI_FONT_RU_40
 #define UI_FONT_RU_40 1

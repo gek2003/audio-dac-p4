@@ -1,367 +1,251 @@
+/**
+ * vu_meter.c — стрелочный VU-метр для LVGL 9.2+
+ *
+ * Стерео-вариант: состояние каждой стрелки (цель свипа, флаг активной
+ * анимации) хранится в user_data самого объекта, поэтому можно завести
+ * сколько угодно стрелок — левый и правый каналы не конфликтуют.
+ */
+
 #include "vu_meter.h"
-#include "lvgl/lvgl.h"
-#include "lvgl/lv_color.h"  // Добавлен для цветов
-#include <math.h>           // Добавлен для математических функций
-#include "nvs_flash.h"
-#include "esp_log.h"
-#include "audio_pipeline.h"
+#include "lvgl.h"
+#include <stdint.h>
 
-static const char *TAG = "VU_METER";
-static vu_meter_t vu_meter;
+/* Углы в LVGL 9 задаются в 0,1 градуса: 900 = 90° */
+#define DEG(x)  ((int32_t)((x) * 10.0f + ((x) >= 0 ? 0.5f : -0.5f)))
 
-// Стили
-static lv_style_t style_stereo;
-static lv_style_t style_analog;
+/* ---------- Состояние одной стрелки ---------- */
 
-// Инициализация стилей
-static void init_styles(void) {
-    lv_style_init(&style_stereo);
-    lv_style_set_bg_color(&style_stereo, LV_COLOR_BLACK);
-    lv_style_set_border_width(&style_stereo, 2);
-    lv_style_set_border_color(&style_stereo, LV_COLOR_GRAY);
-    
-    lv_style_init(&style_analog);
-    lv_style_set_bg_color(&style_analog, LV_COLOR_DARK_GRAY);
-    lv_style_set_border_width(&style_analog, 0);
-    lv_style_set_radius(&style_analog, 5);
+typedef struct {
+    int32_t target_angle;      /* цель основного свипа, 0,1 град */
+    bool    rotation_active;   /* идёт ли основная анимация вращения */
+} needle_state_t;
+
+static needle_state_t *needle_state(lv_obj_t *needle)
+{
+    return (needle_state_t *)lv_obj_get_user_data(needle);
 }
 
-// Создание VU-метра
-void vu_meter_create(void) {
-    vu_meter.container = lv_obj_create(lv_scr_act());
-    // Использовать правильные функции LVGL
-    lv_obj_set_size(vu_meter.container, LV_PCT(100), LV_PCT(100));
-    
-    // Левый индикатор
-    vu_meter.left_meter = lv_img_create(vu_meter.container);
-    lv_obj_set_size(vu_meter.left_meter, 150, 200);
-    lv_obj_set_pos(vu_meter.left_meter, 50, 50);
-    
-    // Правый индикатор
-    vu_meter.right_meter = lv_img_create(vu_meter.container);
-    lv_obj_set_size(vu_meter.right_meter, 150, 200);
-    lv_obj_set_pos(vu_meter.right_meter, 300, 50);
-    
-    // Стрелки
-    vu_meter.needle_left = lv_img_create(vu_meter.left_meter);
-    vu_meter.needle_right = lv_img_create(vu_meter.right_meter);
-    
-    vu_meter.current_mode = VU_MODE_STEREO;
-    
-    // Обработчик кликов
-    lv_obj_add_event_cb(vu_meter.container, vu_meter_handle_click, LV_EVENT_CLICKED, NULL);
-    
-    // Таймер обновления
-    lv_timer_create(vu_meter_tick, 100, NULL);
+/* lv_image_set_rotation документирован для 0..3600, а свип ходит
+   и по отрицательным значениям (сектор -45°..+45°): нормализуем */
+static int32_t norm_angle(int32_t a)
+{
+    a %= 3600;
+    if (a < 0) a += 3600;
+    return a;
 }
 
-// Обновление уровней
-void vu_meter_update_levels(float left, float right) {
-    vu_meter.left_level = left;
-    vu_meter.right_level = right;
-    
-    // Конвертация уровня в угол
-    vu_meter.needle_angle_left = map_value(left, -60.0, 0.0, 0.0, 90.0);
-    vu_meter.needle_angle_right = map_value(right, -60.0, 0.0, 0.0, 90.0);
+/* ---------- Создание / удаление стрелки ---------- */
+
+/* Спрайт: горизонтальная стрелка, смотрящая ВПРАВО (это 0°).
+   Формат — ARGB8888 / RGB565 C-массивом с альфа-каналом:
+   indexed (I1/2/4/8) и alpha-only не трансформируются вовсе. */
+lv_obj_t *create_needle(lv_obj_t *parent, const void *src,
+                        int32_t base_x, int32_t base_y)
+{
+    lv_obj_t *needle = lv_image_create(parent);
+    lv_image_set_src(needle, src);
+
+    /* своё состояние для каждой стрелки */
+    needle_state_t *st = (needle_state_t *)lv_malloc(sizeof(needle_state_t));
+    st->target_angle    = 0;
+    st->rotation_active = false;
+    lv_obj_set_user_data(needle, st);
+
+    int32_t h = lv_obj_get_height(needle);
+
+    /* Точка вращения: ось у ЛЕВОГО края, по вертикали посередине.
+       Порядок важен: сначала pivot, потом позиция. */
+    lv_image_set_pivot(needle, 2, h / 2);
+
+    /* Виджет позиционируем так, чтобы точка pivot совпала с осью прибора:
+       координаты виджета при трансформации не меняются, крутится содержимое */
+    lv_obj_set_pos(needle, base_x - 2, base_y - h / 2);
+
+    lv_image_set_antialias(needle, true);   /* гладкие края, чуть медленнее */
+    return needle;
 }
 
-// Обработка клика
-static void vu_meter_handle_click(lv_event_t *e) {
-    lv_obj_t *obj = lv_event_get_target(e);
-    switch(vu_meter.current_mode) {
-        case VU_MODE_STEREO:
-            vu_meter.current_mode = VU_MODE_ANALOG;
-            break;
-            
-        case VU_MODE_ANALOG:
-            vu_meter.current_mode = VU_MODE_MENU;
-            break;
-            
-        case VU_MODE_MENU:
-            vu_meter.current_mode = VU_MODE_STEREO;
-            break;
-    }
-    
-    vu_meter_update_ui();
+void delete_needle(lv_obj_t *needle)
+{
+    if (needle == NULL) return;
+
+    lv_anim_delete(needle, NULL);           /* гасим все анимации стрелки */
+
+    needle_state_t *st = needle_state(needle);
+    if (st != NULL) lv_free(st);
+
+    lv_obj_delete(needle);
 }
 
-void vu_meter_update_ui(void) {
-    switch(vu_meter.current_mode) {
-        case VU_MODE_STEREO:
-            lv_obj_add_style(vu_meter.container, &style_stereo, LV_PART_MAIN);
-            lv_obj_set_visible(vu_meter.left_meter, true);
-            lv_obj_set_visible(vu_meter.right_meter, true);
-            break;
-            
-        case VU_MODE_ANALOG:
-            lv_obj_add_style(vu_meter.container, &style_analog, LV_PART_MAIN);
-            // Применение эффектов для аналогового режима
-            add_glow_effect(vu_meter.left_meter);
-            add_glow_effect(vu_meter.right_meter);
-            break;
-            
-        case VU_MODE_MENU:
-            // Логика отображения меню
-            break;
-    }
+/* ---------- Свечение ---------- */
+
+/* Стиль обязан жить столько же, сколько объект: lv_obj_add_style
+   сохраняет указатель, а не копию, поэтому static.
+   На прозрачной стрелке-картинке shadow ляжет прямоугольником
+   за спрайтом — glow лучше вешать на фон шкалы. */
+void add_glow_effect(lv_obj_t *obj)
+{
+    static lv_style_t style;
+    lv_style_init(&style);
+
+    lv_style_set_shadow_width(&style, 10);
+    lv_style_set_shadow_color(&style, lv_color_hex(0xFFFF00));
+    lv_style_set_shadow_spread(&style, 5);
+    lv_style_set_shadow_opa(&style, LV_OPA_60);
+
+    lv_obj_add_style(obj, &style, LV_PART_MAIN);
 }
 
-// Функция таймера
-static void vu_meter_tick(lv_timer_t *timer) {
-    static float last_angle_left = 0;
-    static float last_angle_right = 0;
-    
-    // Плавный переход к новому положению
-    last_angle_left += (vu_meter.needle_angle_left - last_angle_left) * 0.1;
-    last_angle_right += (vu_meter.needle_angle_right - last_angle_right) * 0.1;
-    
-    // Поворот стрелок
-    lv_obj_set_angle(vu_meter.needle_left, last_angle_left);
-    lv_obj_set_angle(vu_meter.needle_right, last_angle_right);
-    
-    // Обновление экрана
-    lv_refr_period_set(10);
+/* ---------- Цвет стрелки ---------- */
+
+/* recolor работает только для картинок с альфа-каналом (ARGB8888, A8).
+   recolor_opa = 0 — картинка в исходных цветах, 255 — полностью перекрашена. */
+static bool      s_color_set;    /* normal-цвет уже задан пользователем */
+static lv_color_t s_color;       /* запомненный normal-цвет для alarm(false) */
+
+void needle_set_normal_color(lv_obj_t *needle, lv_color_t color)
+{
+    s_color_set = true;
+    s_color     = color;
+    lv_obj_set_style_image_recolor(needle, color, LV_PART_MAIN);
+    lv_obj_set_style_image_recolor_opa(needle, LV_OPA_60, LV_PART_MAIN);
 }
 
-// Сохранение настроек
-void save_vu_settings(void) {
-    nvs_handle handle;
-    nvs_open("dac", NVS_READWRITE, &handle);
-    
-    // Использовать правильные функции NVS
-    nvs_set_i8(handle, "vu_mode", vu_meter.current_mode);
-    nvs_set_f32(handle, "cal_factor_left", vu_meter.calibration_factor_left);
-    nvs_set_f32(handle, "cal_factor_right", vu_meter.calibration_factor_right);
-    
-    nvs_commit(handle);
-    nvs_close(handle);
-}
-
-// Загрузка настроек
-void load_vu_settings(void) {
-    nvs_handle handle;
-    nvs_open("dac", NVS_READWRITE, &handle);
-    
-    int8_t mode;
-    float cal_left = 1.0;
-    float cal_right = 1.0;
-    
-    nvs_get_i8(handle, "vu_mode", &mode);
-    nvs_get_f32(handle, "cal_factor_left", &cal_left);
-    nvs_get_f32(handle, "cal_factor_right", &cal_right);
-    
-    vu_meter.current_mode = (vu_mode_t)mode;
-    vu_meter.calibration_factor_left = cal_left;
-    vu_meter.calibration_factor_right = cal_right;
-    
-    nvs_close(handle);
-}
-
-// Функция маппинга значений
-float map_value(float x, float in_min, float in_max, float out_min, float out_max) {
-    return (x - in_min) * (out_max - out_min) / (in_max - in_min) + out_min;
-}
-
-// Расчет RMS
-float calculate_rms(float *samples, int count) {
-    float sum = 0;
-    for(int i = 0; i < count; i++) {
-        sum += samples[i] * samples[i];
-    }
-    return 20 * log10(sqrt(sum / count));
-}
-
-// Инициализация системы
-void init_vu_meter_system(void) {
-    // Инициализация NVS
-    esp_err_t ret = nvs_flash_init();
-    if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        ESP_LOGW(TAG, "NVS needs erasing");
-        nvs_flash_erase();
-        ret = nvs_flash_init();
-    }
-    
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to initialize NVS");
-        return;
-    }
-
-    // Инициализация стилей
-    init_styles();
-    
-    // Создание компонентов
-    vu_meter_create();
-    
-    // Загрузка настроек
-    load_vu_settings();
-    
-    // Добавление эффектов
-    add_glow_effect(vu_meter.container);
-    
-    // Подписка на события
-    lv_timer_create(vu_meter_tick, 100, NULL);  // Исправить сигнатуру
-    
-    // Интеграция с аудио-системой
-    audio_pipeline_add_listener(AUDIO_EVENT_LEVELS, on_audio_levels);
-}
-
-// Обработчик уровней звука
-void on_audio_levels(float left, float right) {
-    // Применение калибровочных коэффициентов
-    left *= vu_meter.calibration_factor_left;
-    right *= vu_meter.calibration_factor_right;
-    
-    vu_meter_update_levels(left, right);
-}
-
-// Функция калибровки
-void calibrate_vu_meters(float reference_level) {
-    vu_meter.calibration_factor_left *= reference_level;
-    vu_meter.calibration_factor_right *= reference_level;
-    
-    save_calibration_factors();
-}
-
-// Сохранение калибровочных коэффициентов
-void save_calibration_factors(void) {
-    nvs_handle handle;
-    nvs_open("dac", NVS_READWRITE, &handle);
-    
-    nvs_set_f32(handle, "cal_factor_left", vu_meter.calibration_factor_left);
-    nvs_set_f32(handle, "cal_factor_right", vu_meter.calibration_factor_right);
-    
-    nvs_commit(handle);
-    nvs_close(handle);
-}
-
-// Функция уничтожения
-void vu_meter_destroy(void) {
-    lv_obj_del(vu_meter.container);
-    
-    // Очистка ресурсов
-    vu_meter.container = NULL;
-    vu_meter.left_meter = NULL;
-    vu_meter.right_meter = NULL;
-    vu_meter.needle_left = NULL;
-    vu_meter.needle_right = NULL;
-}
-
-// Функция очистки ресурсов
-void vu_meter_cleanup(void) {
-    // Удаление таймера
-    lv_timer_del(vu_meter_tick);
-    
-    // Освобождение памяти
-    if (vu_meter.data_buffer) {
-        free(vu_meter.data_buffer);
-        vu_meter.data_buffer = NULL;
-    }
-    
-    // Удаление объектов LVGL
-    lv_obj_del(vu_meter.container);
-}
-
-// Функция выхода из системы
-void vu_meter_exit(void) {
-    // Сохранение настроек
-    save_vu_settings();
-    
-    // Очистка ресурсов
-    vu_meter_cleanup();
-    
-    // Сброс структуры
-    memset(&vu_meter, 0, sizeof(vu_meter));
-}
-
-// Обработчик ошибок
-void handle_errors(void) {
-    if (audio_pipeline_is_error()) {
-        ESP_LOGE(TAG, "Ошибка в аудио-пайплайне");
-        vu_meter_reset();
-    }
-    
-    if (lv_task_get_delayed()) {
-        ESP_LOGW(TAG, "Задержки в работе UI");
+void needle_set_alarm_color(lv_obj_t *needle, bool alarmed)
+{
+    if (alarmed) {
+        lv_obj_set_style_image_recolor(needle, lv_color_hex(0xFF2222), LV_PART_MAIN);
+        lv_obj_set_style_image_recolor_opa(needle, LV_OPA_COVER, LV_PART_MAIN);
+    } else {
+        /* возвращаем и цвет, а не только силу подкраски — иначе стрелка
+           остаётся красной с неполной силой */
+        if (s_color_set)
+            lv_obj_set_style_image_recolor(needle, s_color, LV_PART_MAIN);
+        lv_obj_set_style_image_recolor_opa(needle, LV_OPA_60, LV_PART_MAIN);
     }
 }
 
-// Функция сброса системы
-void vu_meter_reset(void) {
-    vu_meter.left_level = 0.0;
-    vu_meter.right_level = 0.0;
-    
-    vu_meter.needle_angle_left = 0.0;
-    vu_meter.needle_angle_right = 0.0;
-    
-    vu_meter_update_ui();
+/* ---------- Вращение стрелки ---------- */
+
+/* Сигнатура exec-колбэка: (void *var, int32_t v) */
+static void needle_anim_exec(void *var, int32_t v)
+{
+    lv_image_set_rotation((lv_obj_t *)var, norm_angle(v));
 }
 
-// Функция диагностики
-void check_system(void) {
-    ESP_LOGI(TAG, "Проверка системы VU-метров");
-    ESP_LOGI(TAG, "Текущий режим: %d", vu_meter.current_mode);
-    ESP_LOGI(TAG, "Уровень левого канала: %.2f dB", vu_meter.left_level);
-    ESP_LOGI(TAG, "Уровень правого канала: %.2f dB", vu_meter.right_level);
+/* Запуск/перезапуск основного свипа: from — стартовый угол */
+static void rotation_start(lv_obj_t *needle, int32_t from)
+{
+    needle_state_t *st = needle_state(needle);
+    if (st == NULL) return;
+
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, needle);
+    lv_anim_set_values(&a, from, st->target_angle);
+    lv_anim_set_duration(&a, 500);
+    lv_anim_set_playback_duration(&a, 500);     /* плавный возврат */
+    lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
+    lv_anim_set_exec_cb(&a, needle_anim_exec);
+    lv_anim_start(&a);
+    st->rotation_active = true;
 }
 
-// Интеграция с основным приложением
-void app_init_vu_meter(void) {
-    // Инициализация NVS
-    esp_err_t ret = nvs_flash_init();
-    if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        ESP_LOGW(TAG, "NVS needs erasing");
-        nvs_flash_erase();
-        nvs_flash_init();
-    }
-    
-    // Загрузка настроек
-    load_vu_settings();
-    
-    // Создание компонентов
-    vu_meter_create();
-    
-    // Добавление эффектов
-    add_glow_effect(vu_meter.container);
-    
-    // Подписка на события
-    lv_timer_create(vu_meter_tick, 100, NULL);
-    
-    // Интеграция с аудио-системой
-    audio_pipeline_add_listener(AUDIO_EVENT_LEVELS, on_audio_levels);
+void animate_needle(lv_obj_t *needle, float target_angle_deg)
+{
+    needle_state_t *st = needle_state(needle);
+    if (st == NULL) return;
+
+    lv_anim_delete(needle, NULL);   /* гасим любые анимации этой стрелки */
+    st->target_angle = DEG(target_angle_deg);
+    rotation_start(needle, 0);
 }
 
-// Функция выхода
-void app_deinit_vu_meter(void) {
-    // Сохранение настроек
-    save_vu_settings();
-    
-    // Уничтожение компонентов
-    vu_meter_destroy();
-    
-    // Очистка ресурсов
-    cleanup_resources();
-}
+/* ---------- Мерцание при перегрузке ---------- */
 
-// Очистка ресурсов
-void cleanup_resources(void) {
-    // Удаление таймера
-    lv_timer_del(vu_meter_tick);
-    
-    // Освобождение памяти
-    if (vu_meter.data_buffer) {
-        free(vu_meter.data_buffer);
-        vu_meter.data_buffer = NULL;
+static void blink_anim_exec(void *var, int32_t v)
+{
+    lv_obj_t *obj = (lv_obj_t *)var;
+
+    /* v=1 (конец цикла) — видимая и обычного цвета,
+       v=0 — прозрачная и красная */
+    if (v) {
+        lv_obj_set_style_opa(obj, LV_OPA_COVER, LV_PART_MAIN);
+        needle_set_alarm_color(obj, false);
+    } else {
+        lv_obj_set_style_opa(obj, LV_OPA_TRANSP, LV_PART_MAIN);
+        needle_set_alarm_color(obj, true);
     }
 }
 
-// Обработка ошибок системы
-void handle_system_errors(void) {
-    if (audio_pipeline_is_error()) {
-        ESP_LOGE(TAG, "Ошибка в аудио-пайплайне");
-        vu_meter_reset();
+void overload_blink_effect(lv_obj_t *obj)
+{
+    needle_set_alarm_color(obj, true);   /* красная сразу, до первого такта */
+
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, obj);
+    lv_anim_set_values(&a, 0, 1);
+    lv_anim_set_path_cb(&a, lv_anim_path_step);   /* без плавной интерполяции */
+    lv_anim_set_duration(&a, 100);
+    lv_anim_set_repeat_count(&a, 6);              /* 6 циклов = 6 миганий */
+    lv_anim_set_exec_cb(&a, blink_anim_exec);
+    lv_anim_start(&a);
+}
+
+/* ---------- Вибрация стрелки ---------- */
+
+/* Сигнатура custom_exec: (lv_anim_t *, int32_t) */
+static void vibrate_anim_exec(lv_anim_t *a, int32_t v)
+{
+    int32_t base   = (int32_t)(intptr_t)a->user_data;   /* базовый угол, 0,1 град */
+    int32_t jitter = (v % 2) ? 5 : -5;                  /* ±0,5° = ±5 единиц */
+
+    lv_image_set_rotation((lv_obj_t *)a->var, norm_angle(base + jitter));
+}
+
+static void vibrate_anim_end(lv_anim_t *a)
+{
+    lv_obj_t *needle = (lv_obj_t *)a->var;
+    needle_state_t *st = needle_state(needle);
+    int32_t base = (int32_t)(intptr_t)a->user_data;
+
+    /* возвращаем стрелку точно в базовый угол */
+    lv_image_set_rotation(needle, norm_angle(base));
+
+    /* если до вибрации крутился основной свип — возобновляем его
+       с текущего положения, без прыжка в 0 */
+    if (st != NULL && st->rotation_active) {
+        rotation_start(needle, base);
     }
-    
-    if (lv_task_get_delayed()) {
-        ESP_LOGW(TAG, "Задержки в работе UI");
+}
+
+void vibrate_needle(lv_obj_t *needle)
+{
+    needle_state_t *st = needle_state(needle);
+    if (st == NULL) return;
+
+    /* базовый угол берём из состояния: он знаковый и непрерывный.
+       lv_image_get_rotation() вернул бы нормализованное 0..3600, и
+       перезапуск свипа при углах левее -90° дал бы лишний полный оборот */
+    int32_t base = st->target_angle;
+
+    /* если сейчас идёт основной свип — снимаем его,
+       иначе обе анимации дрались бы за один угол */
+    if (st->rotation_active) {
+        lv_anim_delete(needle, needle_anim_exec);
+        st->rotation_active = false;
     }
+
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, needle);
+    lv_anim_set_values(&a, 0, 7);                 /* 8 полуколебаний */
+    lv_anim_set_path_cb(&a, lv_anim_path_step);
+    lv_anim_set_duration(&a, 50);
+    lv_anim_set_repeat_count(&a, 1);
+    lv_anim_set_user_data(&a, (void *)(intptr_t)base);
+    lv_anim_set_custom_exec_cb(&a, vibrate_anim_exec);
+    lv_anim_set_completed_cb(&a, vibrate_anim_end);
+    lv_anim_start(&a);
 }

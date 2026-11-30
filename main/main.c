@@ -44,6 +44,7 @@
 #include "dsd_native.h"
 #include "dsd_dec.h"
 #include "ota_upd.h"
+#include "lvgl.h"
 
 static const char *TAG = "main";
 
