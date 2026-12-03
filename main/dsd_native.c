@@ -17,9 +17,11 @@
 
 static const char *TAG = "dsd_nat";
 
-/* Пины native-DSD тракта. ПРОВЕРИТЬ ПО СХЕМЕ ПЛАТЫ (см. dsd_native.h).
- * GPIO_DSD_DATA1 совпадает со штатным DATA-выходом PCM (GPIO48) — один и тот же
- * физический провод. GPIO_DSD_DATA2/GPIO_DSD_CLK — новые пины (пайка к чипу). */
+/* Пины native-DSD тракта. Сверены со схемой платы (P1-5, схема Waveshare
+ * P4-WIFI6-Touch-LCD-5 + Arvin ES9039Q2M, 03.12):
+ * DATA1 = GPIO48 — штатная линия DATA (#39), пайки не требует;
+ * DATA_CLK = GPIO46 — линия BCK (#35), пайки не требует;
+ * DATA2 = GPIO49 — единственная допайка (площадка R49, гребёнка #32). */
 #define DSD_NATIVE_DOUT1        GPIO_NUM_48   /* DATA1 ES9039 */
 #define DSD_NATIVE_DOUT2        GPIO_NUM_49   /* DATA2 ES9039 — требуется провод */
 #define DSD_NATIVE_BCLK         GPIO_NUM_46   /* DATA_CLK ES9039 — требуется провод */
@@ -69,16 +71,27 @@ esp_err_t dsd_native_start(uint32_t dsd_rate)
     }
     es9039_mute(true);
 
+    /* [P1-5 F2] Освобождаем контроллер PCM-порта: i2s_out держит один
+     * TX-канал с загрузки и не отпускает его — на P4 всего два I²S-
+     * контроллера, и без этого порт B получал бы ESP_ERR_NOT_FOUND,
+     * а native DSD всегда откатывался на DoP. Контекст — задача
+     * декодера, тот же, что у всех i2s_out_write (инвариант R1). */
+    err = i2s_out_deinit();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "i2s_out_deinit: %s", esp_err_to_name(err));
+        i2s_out_set_paused(false);    /* канал у i2s_out остался — снять паузу */
+        return err;
+    }
+
     uint32_t lrck = dsd_rate / 16;      /* 176.4к для DSD64, 352.8к для DSD128 */
     /* слот 8 бит × 2 слота × LRCK = 16×LRCK = dsd_rate — DSD bit clock */
-    i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_AUTO, I2S_ROLE_MASTER);
+    i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);   /* [P1-5 F2] порт закреплён явно */
     chan_cfg.dma_desc_num = 8;
     chan_cfg.dma_frame_num = 256;
     err = i2s_new_channel(&chan_cfg, &s_tx1, NULL);   /* API v6.x: (cfg, &tx, &rx) */
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "i2s_new_channel(master): %s", esp_err_to_name(err));
-        es9039_set_input(ES9039_INPUT_PCM);
-        return err;
+        goto fail;                    /* [P1-5 F2] единый откат — восстановить PCM-порт */
     }
 
     i2s_std_config_t cfg1 = {
@@ -99,7 +112,7 @@ esp_err_t dsd_native_start(uint32_t dsd_rate)
     if (err != ESP_OK) goto fail;
 
     /* Порт B: slave TX, клок от порт A (тот же GPIO BCLK/WS через GPIO-matrix). */
-    i2s_chan_config_t chan_cfg2 = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_AUTO, I2S_ROLE_SLAVE);
+    i2s_chan_config_t chan_cfg2 = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_1, I2S_ROLE_SLAVE);    /* [P1-5 F2] порт закреплён явно */
     chan_cfg2.dma_desc_num = 8;
     chan_cfg2.dma_frame_num = 256;
     err = i2s_new_channel(&chan_cfg2, &s_tx2, NULL);
@@ -138,6 +151,10 @@ fail:
     if (s_tx2 != NULL) { i2s_channel_disable(s_tx2); i2s_del_channel(s_tx2); s_tx2 = NULL; }
     es9039_set_input(ES9039_INPUT_PCM);
     es9039_mute(false);
+    /* [P1-5 F2] вернуть PCM-порт: контроллер был освобождён — пересоздаём
+     * (i2s_out_init идемпотентен); decoder на следующем треке применит
+     * рабочую FS через штатный apply_rate */
+    i2s_out_init();
     i2s_out_set_paused(false);            /* откат: штатный PCM-порт снова жив */
     return err;
 }
@@ -149,6 +166,8 @@ void dsd_native_stop(void)
     if (s_tx2 != NULL) { i2s_channel_disable(s_tx2); i2s_del_channel(s_tx2); s_tx2 = NULL; }
     es9039_set_input(ES9039_INPUT_PCM);   /* вернуть PCM-вход */
     es9039_mute(false);
+    /* [P1-5 F2] вернуть PCM-порт: контроллер был освобождён в start */
+    i2s_out_init();
     i2s_out_set_paused(false);            /* вернуть штатный PCM-порт */
     s_running = false;
     s_paused = false;

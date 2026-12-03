@@ -152,6 +152,12 @@ esp_err_t playlist_load_dir(const char *dir_path, const char *start_file)
     struct dirent *ent;
     while ((ent = readdir(d)) != NULL) {
         if (ent->d_name[0] == '.') continue;
+        if (name_is_playlist(ent->d_name)) {
+            /* [P4-3] оживление мёртвого кода: плейлист в папке берётся целиком
+             * (load_m3u отдельным путём) — теперь это видно в журнале */
+            ESP_LOGI(TAG, "Плейлист в папке пропущен (сканируется папка): %s", ent->d_name);
+            continue;
+        }
         if (!name_is_audio(ent->d_name)) continue;
         char full[PLAYLIST_PATH_MAX];
         snprintf(full, sizeof(full), "%s/%s", dir_path, ent->d_name);

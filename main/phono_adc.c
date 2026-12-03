@@ -99,7 +99,7 @@ static void phono_rx_task(void *arg)
 
     s_running = true;
     ESP_LOGI(TAG, "АЦП-тракт запущен: %s, %lu Гц, 24 бит/32-слот",
-             s_clk == PHONO_CLK_MASTER ? "P4=master (MCLK 49,152 МГц)" : "WM8782=master, P4=slave",
+             s_clk == PHONO_CLK_MASTER ? "P4=master (MCLK 24,576 МГц, 128fs)" : "WM8782=master, P4=slave",
              (unsigned long)PHONO_FS);
 
     uint32_t stat_t = 0;
@@ -199,7 +199,12 @@ static esp_err_t phono_i2s_init(void)
             .mclk = (s_clk == PHONO_CLK_MASTER) ? PHONO_MCLK_PIN : I2S_GPIO_UNUSED,
         },
     };
-    /* master: MCLK 256*fs (clk_cfg.mclk_multiple уже 256 по дефолтному макросу) */
+    /* master: MCLK 128fs = 24,576 МГц (см. F4)
+     * [P1-5 F4] MCLK = 128fs = 24,576 МГц при 192 кГц: таблица "Master Clock
+     * Frequency" даташита WM8782 допускает при 192 кГц только 128fs (24,576 МГц)
+     * и 192fs (36,864 МГц); дефолтные 256fs (49,152 МГц) — вне спецификации
+     * (модулятор 32xOSR = 6,144 МГц). */
+    std_cfg.clk_cfg.mclk_multiple = I2S_MCLK_MULTIPLE_128;
     err = i2s_channel_init_std_mode(s_rx, &std_cfg);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "i2s_channel_init_std_mode: %s", esp_err_to_name(err));

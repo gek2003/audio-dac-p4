@@ -147,6 +147,17 @@ esp_err_t i2s_out_apply_fs(uint32_t fs)
  * Критерий DoP: в каждом из первых четырёх слов старший байт 0x05/0xFA,
  * младшие 16 бит нули (в реальном PCM такое сочетание практически невозможно).
  * RMS по DoP-фреймам не считаем — уровни в UI погаснут по тайм-ауту 150 мс. */
+/* [P2-5] Штатный метр i2s можно заглушить: мультиканальный DSD->PCM тракт
+ * отдаёт уровни VU сам (в dsd_read_pcm, до нормировки даунмикса) — иначе
+ * метр перебивал бы их постнормированным сигналом (~23% вместо ~40%). */
+
+static volatile bool s_meter_en = true;      /* [P2-2 R4] пишется из чужой задачи */
+
+void i2s_out_meter_enable(bool enabled)
+{
+    s_meter_en = enabled;
+}
+
 static bool is_dop_frames(const int32_t *pcm, size_t frames)
 {
     if (frames < 4) return false;
@@ -156,6 +167,12 @@ static bool is_dop_frames(const int32_t *pcm, size_t frames)
     }
     return true;
 }
+
+/* [D3] Длина кольца RMS-интеграции: 7 блоков по 4096 сэмплов (фактический
+ * фрейм FLAC, 92.9 мс) = 650 мс = 13.003 периода тона 20 Гц — окно гасит
+ * рябь блокированного RMS (контрфакт vu_bench: без кольца OVER мигает на
+ * 46% блоков тона 20 Гц полного масштаба). */
+#define VU_RING_N 7
 
 /* Вызывается из аудио-таска (i2s_out_write). 32-битные записи float из
  * таска в LVGL-таск атомарны на P4 — буферизации не требуется. */
@@ -171,19 +188,49 @@ static void vu_rms_compute(const int32_t *pcm, size_t bytes)
         double r = (double)pcm[2 * i + 1] * (1.0 / 2147483648.0);
         sl += l * l; sr += r * r;
     }
-    ui_vu_set_levels((float)sqrt(sl / frames), (float)sqrt(sr / frames));
+    /* [D3] Кольцо средних квадратов (интеграция по мощности, взвешенно по
+     * числу фреймов — устойчиво к частичным блокам), наружу sqrt.
+     * Гейт: до заполнения кольца уровни не отдаём — переходная рябь тона
+     * 20 Гц зажигала OVER на первых блоках (до 0.733). Сброс по паузе:
+     * зазор между вызовами > 250 мс. */
+    {
+        static double  s_sq[2][VU_RING_N];
+        static size_t  s_fr[VU_RING_N];
+        static int     s_n = 0, s_pos = 0;
+        static bool    s_init = false;
+        static TickType_t s_last = 0;
+
+        TickType_t now = xTaskGetTickCount();
+        if (!s_init || (now - s_last) > pdMS_TO_TICKS(250)) {
+            s_n = 0; s_pos = 0; s_init = true;
+        }
+        s_last = now;
+
+        s_sq[0][s_pos] = sl; s_sq[1][s_pos] = sr; s_fr[s_pos] = frames;
+        if (s_n < VU_RING_N) s_n++;
+        s_pos = (s_pos + 1) % VU_RING_N;
+        if (s_n < VU_RING_N) return;   /* гейт заполнения кольца */
+
+        double tsuml = 0.0, tsumr = 0.0, tfr = 0.0;
+        for (int k = 0; k < VU_RING_N; k++) {
+            tsuml += s_sq[0][k]; tsumr += s_sq[1][k];
+            tfr   += (double)s_fr[k];
+        }
+        ui_vu_set_levels((float)sqrt(tsuml / tfr), (float)sqrt(tsumr / tfr));
+    }
 }
 
 esp_err_t i2s_out_write(const void *pcm, size_t bytes)
 {
-    // Перед записью в I2S
-    spectrum_feed_pcm(pcm, bytes, s_i2s.fs);
-    vu_rms_compute((const int32_t *)pcm, bytes);
     if (s_i2s.tx == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
+	/* [P2-2 R1b] канал жив — только теперь кормим спектр и метр */
+	spectrum_feed_pcm(pcm, bytes, s_i2s.fs);
+	if (s_meter_en) vu_rms_compute((const int32_t *)pcm, bytes);
     while (s_i2s.paused) {
         vTaskDelay(pdMS_TO_TICKS(50));
+        if (s_i2s.tx == NULL) return ESP_ERR_INVALID_STATE;  /* [P2-2 R1] deinit во время паузы */
     }
     size_t written = 0;
     ESP_RETURN_ON_ERROR(i2s_channel_write(s_i2s.tx, pcm, bytes, &written, -1), TAG, "write");

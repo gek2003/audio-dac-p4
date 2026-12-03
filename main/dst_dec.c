@@ -4,7 +4,7 @@
  *
  *  Перенос с libavcodec/dstdec.c (FFmpeg, LGPL-2.1+, (c) 2014 Peter Ross)
  *  на чистый C без ffmpeg-зависимостей (get_bits, arithmetic coder, golomb).
- *  Поддерживает до 2 каналов (плеер — стерео), DSD64/128/256 (кратно 44100).
+ *  Поддерживает до 6 каналов ([P2-5]; >2 — тракт DSD->PCM), DSD64/128/256.
  *  Декодер кадро-независимый: каждый DST-фрейм декодируется с нуля —
  *  это упрощает перемотку (seek по DSTF-чанкам).
  * ============================================================================
@@ -13,6 +13,9 @@
 #include <string.h>
 #include <stdlib.h>
 
+/* [P2-5/P4-3] DEBUG-уровень для трассировки DST-фреймов (ошибки фрейма
+ * могут идти с частотой 75/с на битом файле — поэтому не выше D). */
+#define LOG_LOCAL_LEVEL ESP_LOG_DEBUG
 #include "esp_log.h"
 
 #include "dst_dec.h"
@@ -26,7 +29,7 @@
 
 static const char *TAG = "dst_dec";
 
-#define DST_MAX_CHANNELS 2
+#define DST_MAX_CHANNELS 6              /* [P2-5] до 6 каналов (5.1); элементы и таблицы масштабируются им же */
 #define DST_MAX_ELEMENTS (2 * DST_MAX_CHANNELS)
 
 /* LGPL-2.1+ код перенесён из FFmpeg (libavcodec/dstdec.c, (c) 2014 Peter Ross).
@@ -120,14 +123,17 @@ static int get_sr_golomb_dst(dst_handle_t s, unsigned int k) {
 
 /* ff_reverse[128] (как в ffmpeg libavutil/reverse.c) */
 static const uint8_t ff_reverse128[128] = {
-    0x00, 0x40, 0x20, 0x60, 0x10, 0x50, 0x30, 0x70, 0x08, 0x48, 0x28, 0x68, 0x18, 0x58, 0x38, 0x78,
-    0x04, 0x44, 0x24, 0x64, 0x14, 0x54, 0x34, 0x74, 0x0C, 0x4C, 0x2C, 0x6C, 0x1C, 0x5C, 0x3C, 0x7C,
-    0x02, 0x42, 0x22, 0x62, 0x12, 0x52, 0x32, 0x72, 0x0A, 0x4A, 0x2A, 0x6A, 0x1A, 0x5A, 0x3A, 0x7A,
-    0x06, 0x46, 0x26, 0x66, 0x16, 0x56, 0x36, 0x76, 0x0E, 0x4E, 0x2E, 0x6E, 0x1E, 0x5E, 0x3E, 0x7E,
-    0x01, 0x41, 0x21, 0x61, 0x11, 0x51, 0x31, 0x71, 0x09, 0x49, 0x29, 0x69, 0x19, 0x59, 0x39, 0x79,
-    0x05, 0x45, 0x25, 0x65, 0x15, 0x55, 0x35, 0x75, 0x0D, 0x4D, 0x2D, 0x6D, 0x1D, 0x5D, 0x3D, 0x7D,
-    0x03, 0x43, 0x23, 0x63, 0x13, 0x53, 0x33, 0x73, 0x0B, 0x4B, 0x2B, 0x6B, 0x1B, 0x5B, 0x3B, 0x7B,
-    0x07, 0x47, 0x27, 0x67, 0x17, 0x57, 0x37, 0x77, 0x0F, 0x4F, 0x2F, 0x6F, 0x1F, 0x5F, 0x3F, 0x7F,
+    0x00, 0x80, 0x40, 0xC0, 0x20, 0xA0, 0x60, 0xE0, 0x10, 0x90, 0x50, 0xD0,
+    0x30, 0xB0, 0x70, 0xF0, 0x08, 0x88, 0x48, 0xC8, 0x28, 0xA8, 0x68, 0xE8,
+    0x18, 0x98, 0x58, 0xD8, 0x38, 0xB8, 0x78, 0xF8, 0x04, 0x84, 0x44, 0xC4,
+    0x24, 0xA4, 0x64, 0xE4, 0x14, 0x94, 0x54, 0xD4, 0x34, 0xB4, 0x74, 0xF4,
+    0x0C, 0x8C, 0x4C, 0xCC, 0x2C, 0xAC, 0x6C, 0xEC, 0x1C, 0x9C, 0x5C, 0xDC,
+    0x3C, 0xBC, 0x7C, 0xFC, 0x02, 0x82, 0x42, 0xC2, 0x22, 0xA2, 0x62, 0xE2,
+    0x12, 0x92, 0x52, 0xD2, 0x32, 0xB2, 0x72, 0xF2, 0x0A, 0x8A, 0x4A, 0xCA,
+    0x2A, 0xAA, 0x6A, 0xEA, 0x1A, 0x9A, 0x5A, 0xDA, 0x3A, 0xBA, 0x7A, 0xFA,
+    0x06, 0x86, 0x46, 0xC6, 0x26, 0xA6, 0x66, 0xE6, 0x16, 0x96, 0x56, 0xD6,
+    0x36, 0xB6, 0x76, 0xF6, 0x0E, 0x8E, 0x4E, 0xCE, 0x2E, 0xAE, 0x6E, 0xEE,
+    0x1E, 0x9E, 0x5E, 0xDE, 0x3E, 0xBE, 0x7E, 0xFE
 };
 
 static uint8_t prob_dst_x_bit(int c) {
@@ -263,17 +269,31 @@ static int build_filter(dst_handle_t s) {
 /* ------------------------------ Открытие ----------------------------------- */
 
 dst_handle_t dst_open(uint32_t dsd_rate, uint8_t channels) {
-    if (channels == 0 || channels > 2) return NULL;
+    if (channels == 0 || channels > DST_MAX_CHANNELS) {
+        ESP_LOGE(TAG, "Отказ: каналов %u (поддерживается 1..%d)", (unsigned)channels, DST_MAX_CHANNELS);
+        return NULL;
+    }
     /* ISO/IEC 14496-3 допускает 64/128/256 × 44100; терпим кратность */
-    if (dsd_rate < 2822400 || dsd_rate > 512 * 44100) return NULL;
-    if ((588ULL * ((uint64_t)dsd_rate / 44100)) & 7) return NULL;
+    if (dsd_rate < 2822400 || dsd_rate > 512 * 44100) {
+        ESP_LOGE(TAG, "Отказ: частота %lu Гц вне 2.8224..22.5792 МГц", (unsigned long)dsd_rate);
+        return NULL;
+    }
+    if ((588ULL * ((uint64_t)dsd_rate / 44100)) & 7) {
+        ESP_LOGE(TAG, "Отказ: частота %lu Гц не кратна 44100 с выравниванием", (unsigned long)dsd_rate);
+        return NULL;
+    }
 
     dst_handle_t s = calloc(1, sizeof(*s));
-    if (s == NULL) return NULL;
+    if (s == NULL) {
+        ESP_LOGE(TAG, "Отказ: calloc %u байт (контекст DST)", (unsigned)sizeof(*s));
+        return NULL;
+    }
     s->dsd_rate = dsd_rate;
     s->channels = channels;
     s->samples_per_frame = 588u * (dsd_rate / 44100);
     s->frame_bytes = s->samples_per_frame / 8 * channels;
+    ESP_LOGI(TAG, "DST открыт: %lu Гц x %u кан., %u байт/фрейм",
+             (unsigned long)dsd_rate, (unsigned)channels, (unsigned)s->frame_bytes);
     return s;
 }
 
@@ -295,7 +315,7 @@ esp_err_t dst_decode_frame(dst_handle_t s, const uint8_t *data, size_t len, uint
     if (!gb_get_bits(s, 1)) {
         /* Несжатый (короткий) фрейм: сырые DSD-байты, паддинг 0x69 */
         gb_get_bits(s, 1);
-        if (gb_get_bits(s, 6) != 0) return ESP_ERR_INVALID_DATA;
+        if (gb_get_bits(s, 6) != 0) { ESP_LOGD(TAG, "фрейм: паддинг != 0"); return ESP_ERR_INVALID_DATA; }
         unsigned total = s->frame_bytes;
         unsigned n = (unsigned)(len - 1) < total ? (unsigned)(len - 1) : total;
         memset(out, 0, total);
@@ -305,30 +325,30 @@ esp_err_t dst_decode_frame(dst_handle_t s, const uint8_t *data, size_t len, uint
     }
 
     /* Сегментация (10.4–10.6): только «same segmentation» поддержана ffmpeg-декодером */
-    if (!gb_get_bits(s, 1)) return ESP_ERR_NOT_SUPPORTED;   /* not same segmentation */
-    if (!gb_get_bits(s, 1)) return ESP_ERR_NOT_SUPPORTED;   /* not same seg for all channels */
-    if (!gb_get_bits(s, 1)) return ESP_ERR_NOT_SUPPORTED;   /* not end of channel segmentation */
+    if (!gb_get_bits(s, 1)) { ESP_LOGD(TAG, "фрейм: not same segmentation"); return ESP_ERR_NOT_SUPPORTED; }
+    if (!gb_get_bits(s, 1)) { ESP_LOGD(TAG, "фрейм: not same seg for all channels"); return ESP_ERR_NOT_SUPPORTED; }
+    if (!gb_get_bits(s, 1)) { ESP_LOGD(TAG, "фрейм: not end of channel segmentation"); return ESP_ERR_NOT_SUPPORTED; }
 
     unsigned same_map = (unsigned)gb_get_bits(s, 1);
 
-    if (read_map(s, &s->fsets, map_fe, channels) < 0) return ESP_ERR_INVALID_DATA;
+    if (read_map(s, &s->fsets, map_fe, channels) < 0) { ESP_LOGD(TAG, "фрейм: fsets map"); return ESP_ERR_INVALID_DATA; }
     if (same_map) {
         s->probs.elements = s->fsets.elements;
         memcpy(map_pe, map_fe, sizeof(map_fe));
     } else {
-        if (read_map(s, &s->probs, map_pe, channels) < 0) return ESP_ERR_INVALID_DATA;
+        if (read_map(s, &s->probs, map_pe, channels) < 0) { ESP_LOGD(TAG, "фрейм: probs map"); return ESP_ERR_INVALID_DATA; }
     }
 
     for (ch = 0; ch < (unsigned)channels; ch++)
         half_prob[ch] = (unsigned)gb_get_bits(s, 1);
 
-    if (read_table(s, &s->fsets, fsets_code_pred_coeff, 7, 9, 1, 0) < 0) return ESP_ERR_INVALID_DATA;
-    if (read_table(s, &s->probs, probs_code_pred_coeff, 6, 7, 0, 1) < 0) return ESP_ERR_INVALID_DATA;
+    if (read_table(s, &s->fsets, fsets_code_pred_coeff, 7, 9, 1, 0) < 0) { ESP_LOGD(TAG, "фрейм: таблица fsets"); return ESP_ERR_INVALID_DATA; }
+    if (read_table(s, &s->probs, probs_code_pred_coeff, 6, 7, 0, 1) < 0) { ESP_LOGD(TAG, "фрейм: таблица probs"); return ESP_ERR_INVALID_DATA; }
 
-    if (gb_get_bits(s, 1)) return ESP_ERR_INVALID_DATA;
+    if (gb_get_bits(s, 1)) { ESP_LOGD(TAG, "фрейм: резервный бит != 0"); return ESP_ERR_INVALID_DATA; }
     ac_init(s);
 
-    if (build_filter(s) < 0) return ESP_ERR_INVALID_DATA;
+    if (build_filter(s) < 0) { ESP_LOGD(TAG, "фрейм: build_filter"); return ESP_ERR_INVALID_DATA; }
 
     memset(s->status, 0xAA, sizeof(s->status));
     memset(out, 0, s->frame_bytes);

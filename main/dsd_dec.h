@@ -37,8 +37,9 @@ typedef struct dsd_ctx_s *dsd_handle_t;
 
 typedef struct {
     uint32_t    dsd_rate;        /* Гц DSD-сэмплов: 2822400 = DSD64 и т.д. */
-    uint8_t     channels;        /* число каналов (1..2 поддерживаются) */
+    uint8_t     channels;        /* число каналов (1..6; >2 — через тракт DSD->PCM) */
     uint32_t    dop_fs;          /* частота шины для DoP: dsd_rate/16 */
+    uint32_t    pcm_fs;          /* [P2-5] частота PCM при мультиканале (dsd_rate/8/dec), 0 = не PCM */
     const char *fmt_name;        /* "DSF" или "DFF" */
     uint64_t    samples_per_ch;  /* DSD-сэмплов на канал */
     uint32_t    seconds;         /* оценка длительности */
@@ -65,8 +66,14 @@ uint32_t dsd_get_rate(dsd_handle_t h);
 /* Сырой DSD-поток (интерлив L,R, MSB-first) — для native DSD (без DoP-маркеров). */
 size_t dsd_read_raw(dsd_handle_t h, uint8_t *out, size_t max_bytes, bool *eof);
 
-/* Режим воспроизведения DSD: DoP (штатно) или Native (dsd_native.c). */
-typedef enum { DSD_MODE_DOP = 0, DSD_MODE_NATIVE = 1 } dsd_play_mode_t;
+/* [P2-5] Мультиканальный тракт: конверсия DSD->PCM (порт dsd2pcm) и даунмикс
+ * N.1->2.0. Выход — пары L/R int32 (MSB-aligned 24 бита), как в DoP. Уровни
+ * VU отдаются внутри — до нормировки даунмикса. Для файлов с channels > 2. */
+size_t dsd_read_pcm(dsd_handle_t h, int32_t *out, size_t max_samples, bool *eof);
+
+/* Режим воспроизведения DSD: DoP (штатно), Native (dsd_native.c)
+ * или DSD->PCM (мультиканал 3..6 каналов, P2-5). */
+typedef enum { DSD_MODE_DOP = 0, DSD_MODE_NATIVE = 1, DSD_MODE_PCM = 2 } dsd_play_mode_t;
 void dsd_play_mode_set(dsd_play_mode_t m);
 dsd_play_mode_t dsd_play_mode_get(void);
 

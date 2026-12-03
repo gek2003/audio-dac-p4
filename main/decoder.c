@@ -62,6 +62,9 @@ extern esp_err_t es9039_switch_frequency(void (*apply_cb)(void *), void *arg,
 
 /* Прототипы i2s_out — в i2s_out.h (P4b: паузу использует и dec_req) */
 
+// Определения глобальных переменных
+static volatile bool     s_seek_pending = false;
+static volatile uint32_t s_seek_ms;
 static const char *TAG = "decoder";
 
 #define DEC_RING_SIZE        (256 * 1024)   /* буфер между HTTP-читателем и декодером */
@@ -387,9 +390,13 @@ static void dsd_playback_loop(void)
         }
     }
 
+    /* [P2-5] мультиканал (3..6 каналов) — честный DSD->PCM с даунмиксом:
+     * DoP/native несут 1 бит на канал, арифметический даунмикс в них не влезает. */
+    const bool pcm_mc = (info.channels > 2);
+
     bool native = (dsd_play_mode_get() == DSD_MODE_NATIVE);
 
-    if (native) {
+    if (native && !pcm_mc) {
         esp_err_t nerr = dsd_native_start(info.dsd_rate);
         if (nerr != ESP_OK) {
             ESP_LOGW(TAG, "Native DSD недоступен (%s) — откат на DoP",
@@ -405,6 +412,10 @@ static void dsd_playback_loop(void)
                  (unsigned long)(info.dsd_rate / 2822400));
         bool nat_paused = false;
         while (!s_dec.stop_requested) {
+        if (s_seek_pending && dsd != NULL) {   /* [P2-2 R8] seek между блоками */
+            s_seek_pending = false;
+            dsd_seek_ms(dsd, s_seek_ms);
+        }
             if (s_dec.paused != nat_paused) {
                 dsd_native_pause(s_dec.paused);
                 nat_paused = s_dec.paused;
@@ -428,6 +439,64 @@ static void dsd_playback_loop(void)
         return;
     }
 
+    /* [P2-5] мультиканал: конверсия DSD->PCM (порт tools/dsd2pcm, 96-tap FIR)
+     * + даунмикс N.1->2.0 в dsd_read_pcm(). Вход ЦАПа — PCM, частота —
+     * info.pcm_fs (352.8 кГц при DSD64..256 после децимации). VU-уровни
+     * отдаёт сам dsd_read_pcm (до нормировки даунмикса) — штатный метр i2s
+     * на это время глушится. */
+    if (pcm_mc) {
+        dsd_fade_to_floor();
+        es9039_set_input(ES9039_INPUT_PCM);
+        apply_rate_with_dac(info.pcm_fs);
+        es9039_mute(false);
+        i2s_out_meter_enable(false);
+        ESP_LOGI(TAG, "DSD: %s, %lu Гц (%d кан.) -> PCM %lu Гц (downmix)",
+                 info.fmt_name, (unsigned long)info.dsd_rate, info.channels,
+                 (unsigned long)info.pcm_fs);
+
+        bool pcm_paused = false;
+        bool first_block = true;   /* P4d/D20: разгон после первого записанного блока */
+        if (s_seek_pending && dsd != NULL) {   /* [P2-2 R8] seek между блоками */
+            s_seek_pending = false;
+            dsd_seek_ms(dsd, s_seek_ms);
+        }
+        while (!s_dec.stop_requested) {
+            if (s_dec.paused != pcm_paused) {
+                if (s_dec.paused) {
+                    dsd_fade_down();            /* затухание громкостью ЦАПа */
+                    i2s_out_set_paused(true);
+                    pcm_paused = true;
+                } else {
+                    i2s_out_set_paused(false);  /* пуск подачи */
+                    dsd_fade_up();              /* наполнение DMA + разгон */
+                    pcm_paused = false;
+                }
+            }
+            if (s_dec.paused) {
+                vTaskDelay(pdMS_TO_TICKS(20));  /* файл не читаем — позиция не растёт */
+                continue;
+            }
+            bool eof = false;
+            size_t n = dsd_read_pcm(dsd, (int32_t *)s_dec.out_buf,
+                                    s_dec.out_buf_size / 4, &eof);
+            if (n == 0) break;
+            i2s_out_write(s_dec.out_buf, n * sizeof(int32_t));
+            if (first_block) { first_block = false; dsd_fade_up(); }  /* P4d/D20 */
+            if (eof) break;
+        }
+        /* P4d/D20: конец трека/стоп — затухание, а не клик. */
+        if (!s_fade_muted) dsd_fade_to_floor();
+        dsd_fade_restore();   /* страховка: вышли в паузе — вернуть DAC в строй */
+        dsd_close(dsd);
+        s_dec.dsd = NULL;
+        i2s_out_meter_enable(true);   /* вернуть штатный метр i2s */
+        /* вернём DAC на PCM-вход — иначе следующий PCM-файл не воспроизведётся. */
+        es9039_set_input(ES9039_INPUT_PCM);
+        dsd_fade_restore();
+        ESP_LOGI(TAG, "DSD-воспроизведение завершено, DAC вернулся в PCM");
+        return;
+    }
+
     /* вход DAC -> DoP: mute, смена Reg 1/57, ожидание lock, unmute.
      * Lock при DoP может не подняться так же, как при PCM (детекция иная),
      * поэтому после переключения частоты принудительно снимаем mute —
@@ -443,6 +512,10 @@ static void dsd_playback_loop(void)
 
     bool dop_paused = false;
     bool first_block = true;   /* P4d/D20: разгон после первого записанного блока */
+    if (s_seek_pending && dsd != NULL) {   /* [P2-2 R8] seek между блоками */
+        s_seek_pending = false;
+        dsd_seek_ms(dsd, s_seek_ms);
+    }
     while (!s_dec.stop_requested) {
         if (s_dec.paused != dop_paused) {
             if (s_dec.paused) {
@@ -800,6 +873,8 @@ static SemaphoreHandle_t s_req_sem     = NULL;   /* сигнал задачи de
 static char              s_req_url[512];
 static decoder_type_t    s_req_type;
 static volatile bool     s_req_pending = false;
+/* [P2-2 R8] seek исполняет ЗАДАЧА декодера между блоками — прямой
+ * dsd_seek_ms из httpd/LVGL рвал бы FILE* под dsd_read_pcm */
 
 static void decoder_request_task(void *arg)
 {
@@ -1018,7 +1093,11 @@ esp_err_t decoder_seek(uint32_t ms)
         return ESP_ERR_NOT_SUPPORTED;
     }
     if (s_dec.dsd != NULL) {
-        return dsd_seek_ms(s_dec.dsd, ms);      /* точный seek в живом декодере */
+        /* [P2-2 R8] seek исполняет ЗАДАЧА декодера между блоками —
+         * прямой dsd_seek_ms из httpd/LVGL рвал бы FILE* под dsd_read_pcm */
+        s_seek_ms = ms;
+        s_seek_pending = true;
+        return ESP_OK;
     }
     if (http_source_is_stream()) {
         ESP_LOGW(TAG, "перемотка радио невозможна");

@@ -1242,7 +1242,7 @@ static void build_radio(lv_obj_t *c)
 #define NEEDLE_W     110
 #define NEEDLE_H     10
 #define VU_AXIS_Y    (VU_STRIP_H - 30)
-#define VU_OVER_TH   0.70f     /* порог перегрузки, ≈ -3 dBFS RMS (по сырому RMS) */
+#define VU_OVER_TH   0.710f     /* порог перегрузки, ≈ -3 dBFS RMS (по сырому RMS) */
 #define VU_GAIN      3.0f      /* масштаб отображения: позиция = rms * VU_GAIN, клип по 1.0.
                              * x3: Stop (RMS -17.5 dBFS, 0.133 raw) даёт ~40% шкалы — средняя треть,
                              * как у механических VU; перегрузка ниже считается по сырому RMS */
@@ -1355,8 +1355,8 @@ static void vu_tick(lv_timer_t *t)
      * без масштаба живёт у левого края шкалы. Перегрузка ниже — по сырому RMS. */
     float tl = s_lvl_l * VU_GAIN; if (tl > 1.0f) tl = 1.0f;
     float tr = s_lvl_r * VU_GAIN; if (tr > 1.0f) tr = 1.0f;
-    s_pos_l += (tl - s_pos_l) * ((tl > s_pos_l) ? 0.55f : 0.12f);
-    s_pos_r += (tr - s_pos_r) * ((tr > s_pos_r) ? 0.55f : 0.12f);
+    s_pos_l += (tl - s_pos_l) * ((tl > s_pos_l) ? 0.55f : 0.36f);
+    s_pos_r += (tr - s_pos_r) * ((tr > s_pos_r) ? 0.55f : 0.36f);
 
     /* сектор шкалы -135..-45°: 0% — влево-вверх, 100% — вправо-вверх */
     lv_image_set_rotation(s_needle_l, vu_norm(VU_DEG(-135.0f + 90.0f * s_pos_l)));

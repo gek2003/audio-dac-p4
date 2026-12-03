@@ -16,7 +16,7 @@ typedef struct dst_ctx_s *dst_handle_t;
 /* Метаданные DST-потока */
 typedef struct {
     uint32_t dsd_rate;        /* Гц DSD-бит (2822400 = DSD64) */
-    uint8_t  channels;        /* 1..2 (плеер поддерживает стерео) */
+    uint8_t  channels;        /* 1..6 */
     uint32_t samples_per_frame;   /* DSD-бит на канал в одном фрейме (fs/75) */
     uint32_t frame_bytes;     /* декодированных интерлив-байт на фрейм */
 } dst_info_t;

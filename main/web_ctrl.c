@@ -361,8 +361,8 @@ static esp_err_t api_dsd(httpd_req_t *req)
         return ESP_OK;
     }
     int v = atoi(val);
-    if (v < 0 || v > 1) {
-        send_json(req, "{\"err\":\"range 0..1\"}", 400);
+    if (v < 0 || v > 2) {   /* [P2-5] 2 = DSD->PCM (мультиканал) */
+        send_json(req, "{\"err\":\"range 0..2\"}", 400);
         return ESP_OK;
     }
     dsd_play_mode_set((dsd_play_mode_t)v);

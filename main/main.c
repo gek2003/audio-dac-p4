@@ -48,8 +48,6 @@
 
 static const char *TAG = "main";
 
-#define APP_VERSION "v3.11-p4e"
-
 /* Пины I²C борта Waveshare ESP32-P4-WIFI6: SDA=GPIO7, SCL=GPIO8.
  * На этой же шине сидит тач дисплея GT911 (0x5D/0x14) — см. ui_touch_init(). */
 #define MAIN_I2C_SDA_GPIO   GPIO_NUM_7
@@ -669,7 +667,7 @@ void app_main(void)
      * обратно незачем. Можно ставить и до старта декодера. */
     vol_apply(vol_load_db());
     /* Режим DSD: 0 = DoP (штатно), 1 = Native (требует проводки DATA2/DATA_CLK) */
-    dsd_play_mode_set((dsd_play_mode_t)persist_load_u8(DSD_MODE_NVS_KEY, 0, 0, 1));
+    dsd_play_mode_set((dsd_play_mode_t)persist_load_u8(DSD_MODE_NVS_KEY, 0, 0, 2));   /* [P2-5] 0..2: DoP/Native/PCM */
     s_filter_sel = persist_load_u8(FLT_NVS_KEY, FLT_DEFAULT_SHAPE, 0, 7);
     flt_apply_by_index(s_filter_sel);
     s_fir_sel = persist_load_u8(FIR_NVS_KEY, FIR_DEFAULT_SEL, 0, 7);

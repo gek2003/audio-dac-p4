@@ -8,10 +8,10 @@
  *  peak monitor) -> ringbuf -> decoder.c (passthrough adc://) -> i2s_out.
  *
  *  Тактирование (два варианта, см. README раздел 7г):
- *    - PHONO_CLK_MASTER (по умолчанию): P4 = мастер, подаёт MCLK (256·fs =
- *      49,152 МГц при 192 кГц, от внутреннего аудио-PLL — ПРОТЕСТИРОВАТЬ
- *      на бенче), BCLK/LRCK на модуль GPIO14/15/16 по схеме; модуль WM8782
- *      = slave (SLAVE-перемычка на модуле).
+ *    - PHONO_CLK_MASTER (по умолчанию): P4 = мастер, подаёт MCLK (128fs =
+ *      24,576 МГц при 192 кГц (P1-5 F4, даташит WM8782, табл. Master Clock Frequency),
+ *      от внутреннего аудио-PLL — ПРОТЕСТИРОВАТЬ на бенче), BCLK/LRCK на модуль
+ *      GPIO14/15/16 по схеме; модуль WM8782 = slave (SLAVE-перемычка на модуле).
  *    - PHONO_CLK_SLAVE: модуль WM8782 = мастер (локальный кварц 24,576 МГц,
  *      FSAMPEN=NC -> 192 кГц), P4 = RX slave. Альтернатива по методике
  *      сравнения полов (README 1, п.4): сравнить idle-шум, оставить лучший.
@@ -33,7 +33,7 @@
 /* Режим тактирования тракта АЦП */
 typedef enum {
     PHONO_CLK_SLAVE  = 0,    /* WM8782 = мастер (кварц 24,576), P4 = RX slave */
-    PHONO_CLK_MASTER = 1,    /* P4 = мастер (MCLK 256*fs на GPIO14), WM8782 = slave */
+    PHONO_CLK_MASTER = 1,    /* P4 = мастер (MCLK 128fs = 24,576 МГц на GPIO14), WM8782 = slave */
 } phono_clk_mode_t;
 
 /* Запуск приёма и DSP-обработки. ring — кольцевой буфер декодера
