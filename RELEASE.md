@@ -2,11 +2,11 @@
 Шаг 1. Закоммитить работу (в VS Code: Source Control → ввести сообщение → Commit):
 
 git add .
-git commit -m "3.13 — p4g: краткое описание изменений"
+git commit -m "3.12 — p4g: патчи P1-5 и P2-2, MCLK фоно 128fs, сборка зелёная"
 
 Шаг 2. Поставить тег и отправить его:
 
-git tag -a v3.13-p4g -m "Release v3.13-p4g"
+git tag -a v3.12-p4g -m "Release v3.12-p4g"
 git push origin main --follow-tags
 
 Флаг --follow-tags отправит и main, и аннотированные теги одной командой — отдельный push --tags больше не нужен.
@@ -14,8 +14,8 @@ git push origin main --follow-tags
 Шаг 3. Создать релиз на GitHub:
 
 Репозиторий → вкладка Releases → Draft a new release
-Choose a tag → вписать v3.13-p4g — тег уже есть, GitHub его подхватит
-Release title: v3.13-p4g
+Choose a tag → вписать v3.12-p4g — тег уже есть, GitHub его подхватит
+Release title: v3.12-p4g
 Describe this release: краткое описание — основные изменения, исправления, как обновить
 Кнопка Publish release
 Готово: main движется сам (шаги 1–2).
