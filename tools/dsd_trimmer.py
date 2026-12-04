@@ -3,9 +3,16 @@
 """
 dsd_trimmer.py — обрезка DFF (DSDIFF) и DSF до заданного размера, с корректной
 правкой заголовков (размеры чанков, счётчик DST-фреймов, sample count).
-Пригодно для подготовки тестовых фрагментов Super Hity (DFF, DSD256) и DSF
-из sacd_extract. Обрезка идёт по границе интерливинга (кратна числу каналов),
-поток остаётся валидным до конца обрезанного фрагмента.
+Поддерживает SACD-разкладку: DST-фреймы могут лежать НЕ топ-левелом, а внутри
+чанка 'DST ' (FRTE = u32 счётчик + u16 частота, DSTF-сабчанки, чётный паддинг
+IFF: каждый чанк на диске дополнен до чётной длины). FRTE пересобирается под
+новое число фреймов.
+
+Защита от «нечестного куска»: если вход обрезан по EOF (например, head-кусок
+от dd/PowerShell), а в шапке остались исходные размеры — триммер определяет
+это, печатает «внимание: вход обрезан…» и собирает валидный DFF с правлеными
+размерами вместо записи за EOF. Обрезка сырого DSD идёт по границе
+интерливинга (кратна числу каналов).
 
 Использование:
     python dsd_trimmer.py input.dff output.dff 50      # 50 МБ (десятичных)
@@ -16,61 +23,111 @@ import sys, struct
 def _err(msg):
     print('ОШИБКА:', msg); sys.exit(1)
 
+def _pad(size):
+    return size & 1            # чанк на диске дополнен до чётной длины
+
+_warned = set()
+
+def _check_trunc(d, name, off, size):
+    """Если чанк заявляет больше байт, чем есть до EOF — вернуть фактический
+    размер и напечатать предупреждение (один раз на чанк). Иначе None."""
+    avail = len(d) - off
+    if size > avail:
+        key = (name, off)
+        if key not in _warned:
+            _warned.add(key)
+            print(f'внимание: вход обрезан по EOF: чанк {name.decode("latin1")} '
+                  f'заявляет {size} Б, фактически {avail} Б — правлю размеры')
+        return avail
+    return None
+
 # ---------- DFF (FRM8-контейнер, big-endian, 64-бит размеры) ----------
 def _dff_chunks(d):
+    """Итератор по топ-левел чанкам с учётом паддинга:
+    yield (name, off_payload, size_payload, off_disk_start, disk_len).
+    Обрезанные по EOF хвосты поджимаются."""
     if d[:4] != b'FRM8':
         return None
     pos, end = 16, len(d)   # после FRM8(4) + size(8) + formtype(4)
     while pos + 12 <= end:
         name = d[pos:pos + 4]
         size = int.from_bytes(d[pos + 4:pos + 12], 'big')
-        yield name, pos + 12, size
-        pos += 12 + size
+        real = _check_trunc(d, name, pos + 12, size)
+        if real is not None:
+            size = real
+        dl = 12 + size + _pad(size)
+        dl = min(dl, end - pos)            # последний неполный кусок не заваливаем
+        yield name, pos + 12, size, pos, dl
+        pos += dl
+
+def _dst_inner(d, off, size):
+    """Итератор по сабчанкам чанка DST: yield (name, off_payload, size)."""
+    ip, ipend = off, off + size
+    while ip + 12 <= ipend:
+        iname = d[ip:ip + 4]
+        isize = int.from_bytes(d[ip + 4:ip + 12], 'big')
+        real = _check_trunc(d, iname, ip + 12, isize)
+        if real is not None:
+            isize = real
+        yield iname, ip + 12, isize
+        ip += 12 + isize + _pad(isize)
 
 def trim_dff(src, dst, target_bytes):
     d = open(src, 'rb').read()
     if d[:4] != b'FRM8':
         _err('это не DFF (нет FRM8)')
-    ch = None; dsd = None; frames = []
-    for name, off, size in _dff_chunks(d):
+    ch = None; dsd = None; dst_chunk = None; frames = []; frte_freq = None
+    for name, off, size, dstart, dl in _dff_chunks(d):
         if name == b'CHNL' and size >= 2:
             ch = int.from_bytes(d[off:off + 2], 'big')
         if name == b'DSD ':
-            dsd = (off, size)
-        if name == b'DSTF':
-            frames.append((off, size))
-        if name == b'DSD ' and frames:   # DSTF уже кончились
-            break
+            dsd = (dstart, dl, size)
+            break                      # DSD-данные идут последними
+        if name == b'DST ':
+            dst_chunk = (dstart, dl, size)
+            for iname, ioff, isize in _dst_inner(d, off, size):
+                if iname == b'FRTE':
+                    frte_freq = d[ioff + 4:ioff + 6]     # u16 частота (75 fps = 0x004b)
+                elif iname == b'DSTF':
+                    frames.append((dstart + 12 + (ioff - off), isize))
     ch = ch or 2
     out = bytearray(d[:16])              # FRM8 + size(заглушка) + 'DSD '
 
     if dsd:                              # --- сырой DSD (not compressed) ---
-        off, size = dsd
+        dstart, dl, size = dsd
         cut = min((target_bytes // ch) * ch, size)
-        for name, coff, csize in _dff_chunks(d):
+        for name, off, csize, dstart2, dl2 in _dff_chunks(d):
             if name == b'DSTI':
                 continue                 # индекс будет невалиден после обрезки
             if name == b'DSD ':
-                out += name + cut.to_bytes(8, 'big') + d[coff:coff + cut]
+                out += name + cut.to_bytes(8, 'big') + d[off:off + cut]
+                if _pad(cut): out += b'\x00'
                 break
-            out += d[coff - 12:coff + csize]
+            out += d[dstart2:dstart2 + dl2]      # внешний чанк целиком (с паддингом)
     else:                                # --- DST-фреймы ---
         if not frames:
-            _err('нет ни DSD-, ни DSTF-чанков')
+            _err('нет ни DSD-, ни DST-фреймов')
         kept, acc = 0, 0
-        for off, size in frames:
+        for _, fsize in frames:
             if acc >= target_bytes: break
-            kept += 1; acc += size
-        for name, coff, csize in _dff_chunks(d):
+            kept += 1; acc += fsize
+        for name, off, csize, dstart2, dl2 in _dff_chunks(d):
             if name == b'DSTI':
                 continue
-            if name == b'FRTE':
-                out += name + (8 + 4).to_bytes(8, 'big') + kept.to_bytes(4, 'big')
+            if name == b'DST ':
+                inner = bytearray()
+                # FRTE: тело 6 байт — u32 счётчик + u16 частота (из исходника)
+                body = kept.to_bytes(4, 'big') + (frte_freq or b'\x00\x4b')
+                inner += b'FRTE' + len(body).to_bytes(8, 'big') + body
+                if _pad(len(body)): inner += b'\x00'
+                for fi, fstart, fsize in [(i, o, s) for i, (o, s) in enumerate(frames)]:
+                    if fi >= kept: break
+                    frag = d[fstart - 12:fstart - 12 + 12 + fsize + _pad(fsize)]
+                    inner += frag
+                if _pad(len(inner)): inner += b'\x00'
+                out += b'DST ' + len(inner).to_bytes(8, 'big') + inner
                 continue
-            if name == b'DSTF':
-                fi = frames.index((coff, csize))
-                if fi >= kept: break
-            out += d[coff - 12:coff + csize]
+            out += d[dstart2:dstart2 + dl2]      # внешний чанк целиком
     out[4:12] = (len(out) - 12).to_bytes(8, 'big')
     open(dst, 'wb').write(out)
     return cut if dsd else kept
@@ -79,15 +136,18 @@ def _verify_dff(path):
     d = open(path, 'rb').read()
     assert d[:4] == b'FRM8' and d[12:16] == b'DSD ', 'шапка'
     assert int.from_bytes(d[4:12], 'big') == len(d) - 12, 'размер FRM8'
-    pos, n, dsd_len = 16, 0, 0
+    pos, n, dsd_len, nfr = 16, 0, 0, 0
     while pos + 12 <= len(d):
         name = d[pos:pos + 4]
         size = int.from_bytes(d[pos + 4:pos + 12], 'big')
         assert pos + 12 + size <= len(d), f'чанк {name} вылезает за EOF'
         if name == b'DSD ': dsd_len = size
-        n += 1; pos += 12 + size
+        if name == b'DST ':
+            for iname, ioff, isize in _dst_inner(d, pos + 12, size):
+                if iname == b'DSTF': nfr += 1
+        n += 1; pos += 12 + size + _pad(size)
     assert pos == len(d), 'мусор в конце файла'
-    return n, dsd_len
+    return n, dsd_len, nfr
 
 # ---------- DSF (little-endian) ----------
 def trim_dsf(src, dst, target_bytes):
@@ -101,6 +161,9 @@ def trim_dsf(src, dst, target_bytes):
     if d[76:80] != b'data':
         _err('нет data-чанка')
     data_size = int.from_bytes(d[80:88], 'little')
+    real = _check_trunc(d, b'data', 88, data_size)
+    if real is not None:
+        data_size = real
     step = block * ch
     cut = min((target_bytes // step) * step, data_size)
     if bps == 8:
@@ -137,8 +200,8 @@ if __name__ == '__main__':
         head = open(src, 'rb').read(4)
         if head == b'FRM8':
             r = trim_dff(src, dst, mb)
-            n, dl = _verify_dff(dst)
-            print(f'DFF обрезан: {len(open(dst,"rb").read())} байт, чанков {n}, DSD-данных {dl}')
+            n, dl, nfr = _verify_dff(dst)
+            print(f'DFF обрезан: {len(open(dst,"rb").read())} байт, чанков {n}, фреймов {nfr}')
         elif head == b'DSD ':
             r = trim_dsf(src, dst, mb)
             sc, dl = _verify_dsf(dst)

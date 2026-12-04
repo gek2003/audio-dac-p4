@@ -33,8 +33,8 @@ _P32 = _P16 + [1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 100, 110, 120, 126, 64, 32]
 def case1():
     ch = 2
     spec = FrameSpec(ch, SAMPLES, RATE, True, [0] * ch, [0] * ch,
-                     [16], [list(_F16)], [None],
-                     [16], [list(_P16)], [None],
+                     [16], [list(_F16)], [0],
+                     [16], [list(_P16)], [0],
                      [0] * ch)
     return spec, dsd_interleave_random(ch, SAMPLES, 42)
 
@@ -42,8 +42,8 @@ def case1():
 def case2():
     ch = 6
     spec = FrameSpec(ch, SAMPLES, RATE, True, [0] * ch, [0] * ch,
-                     [48], [list(_F48)], [None],
-                     [32], [list(_P32)], [None],
+                     [48], [list(_F48)], [0],
+                     [32], [list(_P32)], [0],
                      [0] * ch)
     return spec, dsd_interleave_random(ch, SAMPLES, 7)
 
@@ -52,8 +52,8 @@ def case3():
     ch = 6
     spec = FrameSpec(ch, SAMPLES, RATE, False,
                      [0, 1, 0, 1, 0, 1], [0, 0, 1, 1, 0, 0],
-                     [16, 48], [list(_F16), list(_F48)], [None, 1],
-                     [16, 32], [list(_P16), list(_P32)], [None, 0],
+                     [16, 48], [list(_F16), list(_F48)], [0, 1],
+                     [16, 32], [list(_P16), list(_P32)], [0, 0],
                      [1, 0, 0, 0, 0, 0])
     return spec, dsd_interleave_random(ch, SAMPLES, 99)
 

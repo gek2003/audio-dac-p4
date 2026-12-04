@@ -15,6 +15,7 @@
 
 #include "dsd_dec.h"
 #include "dst_dec.h"
+#include "vu_dsd.h"
 #include <math.h>
 #if defined(ESP_PLATFORM)
 #include "freertos/FreeRTOS.h"
@@ -788,6 +789,10 @@ esp_err_t dsd_open(const char *path, dsd_info_t *out, dsd_handle_t *h)
     out->dsd_rate = ctx->dsd_rate;
     out->channels = ctx->channels;
     out->dop_fs = ctx->dsd_rate / 16;
+
+    /* [P2-6] VU-DSD: интегратор уровня на сырых байтах (DoP/native).
+     * Каналы > 2 не активирует — их метер кормит dsd_read_pcm сам. */
+    vu_dsd_init(ctx->dsd_rate, ctx->channels);
     out->fmt_name = (ctx->fmt == DSD_FMT_DSF) ? "DSF" : "DFF";
     out->samples_per_ch = ctx->samples_per_ch;
     out->seconds = (uint32_t)(ctx->samples_per_ch / (ctx->dsd_rate ? ctx->dsd_rate : 1));
@@ -837,6 +842,7 @@ void dsd_close(dsd_handle_t h)
 {
     if (h == NULL) return;
     if (h->f) fclose(h->f);
+    vu_dsd_pause();   /* [P2-6] сброс кольца VU при закрытии/паузе */
     if (h->dst_dec) dst_close(h->dst_dec);
     free(h->dst_fbuf);
     free(h->dst_out);
@@ -862,6 +868,7 @@ size_t dsd_read_dop(dsd_handle_t h, int32_t *out, size_t max_samples, bool *eof)
     while (produced < max_frames) {
         uint8_t dl, dr;
         if (!dsd_next_interleaved(h, &dl, &dr)) break;
+        vu_dsd_feed_pair(dl, dr);   /* [P2-6] VU ДО упаковки DoP-маркеров */
         uint8_t marker = ((h->frame_cnt / 256) & 1) ? 0xFA : 0x05;
         h->frame_cnt++;
         out[produced * 2]     = ((int32_t)marker << 24) | ((int32_t)dl << 16);
@@ -897,6 +904,7 @@ size_t dsd_read_raw(dsd_handle_t h, uint8_t *out, size_t max_bytes, bool *eof)
     while (produced + 2 <= max_bytes) {
         uint8_t bl, br;
         if (!dsd_next_interleaved(h, &bl, &br)) break;
+        vu_dsd_feed_pair(bl, br);   /* [P2-6] тот же интегратор на native */
         out[produced++] = bl;
         out[produced++] = br;
     }

@@ -59,6 +59,7 @@ idf_component_register(
         spectrum_fft.c
         # VU-метры
         vu_meter.c
+        vu_dsd.c
         # Кириллические шрифты (Noto Sans, латиница+кириллица, 4bpp):
         "ui_font_ru_16.c"
         "ui_font_ru_28.c"
