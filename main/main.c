@@ -602,7 +602,10 @@ void app_main(void)
     ESP_ERROR_CHECK(i2s_out_init());
 
     /* --- ЦАП: GPIO1 платы — automute, Reg1=0x80 ASYNC slave --- */
-    ESP_ERROR_CHECK(es9039_init(s_dac_dev, MAIN_DAC_GPIO1_PIN));
+    esp_err_t dac_err = es9039_init(s_dac_dev, MAIN_DAC_GPIO1_PIN);
+if (dac_err != ESP_OK) {
+    ESP_LOGW("main", "DAC init: %s — продолжаем без DAC", esp_err_to_name(dac_err));
+}
 
     /* --- Wi-Fi через сопроцессор ESP32-C6 ---
      * Креды из NVS (введены в UI и сохранены) применяются до старта стека. */

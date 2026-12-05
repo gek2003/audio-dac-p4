@@ -10,3 +10,5 @@ downloads/
 tools/dst_bench
 synth.dff
 synth_out.bin
+sdkconfig
+dependencies.lock
