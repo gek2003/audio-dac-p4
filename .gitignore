@@ -12,3 +12,4 @@ synth.dff
 synth_out.bin
 sdkconfig
 dependencies.lock
+c6_flasher/main/network_adapter_esp32c6.bin

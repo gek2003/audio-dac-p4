@@ -37,11 +37,12 @@ E (12658) ota_partition: Failed to write OTA chunk 0: ESP_FAIL
 
 ## Образ прошивки
 
-`main/network_adapter_esp32c6.bin` — цельный образ из дистрибутива ESP-Hosted
-(v3.1.0, проект `network_adapter`, target esp32c6): bootloader + partition table +
-приложение слитно, шьётся на адрес `0x0`. Встраивается в приложение прошивальщика
-через `EMBED_FILES` (в `main/CMakeLists.txt`), поэтому отдельно на SD/флешку
-складывать ничего не нужно.
+Единственный экземпляр образа хранится в `../tools/network_adapter_esp32c6.bin`
+(ESP-Hosted v3.1.0, проект `network_adapter`, target esp32c6: bootloader +
+partition table + приложение слитно, шьётся на адрес `0x0`). В репозитории
+дубля нет: на этапе конфигурирования CMake копирует его в `main/`
+(`configure_file COPYONLY`) и вшивает в приложение через `EMBED_FILES`.
+Складывать образ на SD/флешку отдельно не нужно.
 
 ## Сборка
 
@@ -107,3 +108,4 @@ esptool --chip esp32c6 -p COM5 -b 460800 write_flash 0x0 network_adapter_esp32c6
 | `app partition is too small` при сборке | Не применился `sdkconfig.defaults`: удалить `sdkconfig`, `idf.py set-target esp32p4`, пересобрать |
 | `does not fit in configured flash size 2MB` | В `sdkconfig.defaults` отсутствует `CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y` |
 | После прошивки всё ещё `coprocessor=0.0.0` | Провода не сняты / RESET не нажат; убедиться, что IO9 свободен при старте |
+| Не найден образ прошивки C6: ...	| Проект c6_flasher вынесен из audio_dac_p4 — поправьте FW_BIN_SRC в main/CMakeLists.txt на реальный путь к tools/
