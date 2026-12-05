@@ -44,7 +44,6 @@
 
    git clone https://github.com/gek2003/audio-dac-p4.git
    cd audio-dac-p4
-   git checkout dsd_p4e_patch
 
 2. **Настройка окружения:** Убедитесь, что установлен ESP-IDF v6.1.0 или новее.
 
@@ -183,7 +182,7 @@ dependencies:
 
 ## 🛠️ Сборка и патчи
 
-Проект использует систему накопительных патчей. Текущая ветка `dsd_p4e_patch` уже содержит все предыдущие изменения.
+Проект ведётся в ветке `main`, текущая версия — `v3.12-p4i` (см. раздел Releases). История изменений — в заметках релизов.
 
 **После смены LVGL-зависимостей (v3.12-p4f) обязательно:**
 
@@ -224,7 +223,9 @@ idf.py build flash
 - `vu_bench.py` — Проверка баллистики/уровней VU.
 - `README_RELEASE_DST.md` — Воспроизведение DST-верификации (сборка, контрольная точка, пайплайн).
 - `bench_stubs/` — Минимальные стабы esp_err.h/esp_log.h для сборки бенча вне ESP-IDF.
-- `testdata/` — Эталоны и тест-файлы: cross.dff, decoded_full.dsd (MD5 185143ca…), dst-64fs44-2ch.dff/.pcm, 24 - Stop.dsf, YEDS-18/ (FLAC), wav-эталоны.
+- `tools/testdata/` — эталонный тест-файл cross.dff (DST roundtrip). Остальные эталоны
+  (synth_dsd64.dff и др.) генерируются скриптами из `main/` и `tools/` при прогоне
+  регресса `regress_p4i.ps1` — их сознательно нет в репо (копирайт и объём).
 
 **docs/** — документация (FIR_CUSTOM_INTEGRATION.md, анализ DST, расчёты фоно-тракта, план ревью).  
 **hardware/** — схемы и распиновка.
