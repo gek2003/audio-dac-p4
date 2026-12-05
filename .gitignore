@@ -1,0 +1,12 @@
+﻿build/
+managed_components/
+sdkconfig.old
+bench_vu.exe
+*.o
+.vscode/
+tools/testdata/*
+tools/AudioTests/*
+downloads/
+tools/dst_bench
+synth.dff
+synth_out.bin

@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.dff binary
+*.dsf binary
+*.wav binary
+*.zip binary
