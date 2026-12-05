@@ -1,3 +1,5 @@
+/* flacdec.c — минимальный FLAC-декодер для хост-верификации тракта.
+   Часть проекта audio-dac-p4. Лицензия — см. LICENSE в корне репозитория. */
 
 #include <stdio.h>
 #include <stdlib.h>
