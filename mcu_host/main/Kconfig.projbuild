@@ -135,3 +135,12 @@ config EH_USE_LEGACY_API
         uses native eh_host_* APIs).
 
 endmenu
+
+menu "Wi-Fi test"
+    config WIFI_TEST_SSID
+        string "Wi-Fi SSID for test"
+        default ""
+    config WIFI_TEST_PASSWORD
+        string "Wi-Fi password for test"
+        default ""
+endmenu

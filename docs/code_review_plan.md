@@ -1,6 +1,7 @@
 # Ревью патчей и план работ по приоритету
 
 Версия: 05.12.2026 (v3.12-p4i, база v3.12-p4g-5.2-b5, релиз v3.12-p4g — LVGL 9 миграция завершена; патчи P1-5 и P2-2; сборка зелёная; железо — прогон 0.3)
+Дополнение 06.12.2026: добавлен P1-6 — OTA сопроцессора C6 (диагноз готов, фикс не применён).
 Охват: миграция LVGL, DST/DSD-декодеры, Native DSD, OTA, Web Remote, Phono ADC, UI/UX.
 Статус: критические баги закрыты в 3.8–3.12; сборка ESP32-P4 зелёная на ESP-IDF v6.1 (03.12, билд b5 — образ 0x2479d0, 43% свободно в OTA-разделе)
 (образ es9039q2m_audio_player.bin ~2,3 МБ, свободно 43% в OTA-разделе).
@@ -115,6 +116,55 @@ GPIO14–17 (фоно-ADC) и DATA2/DATA_CLK (Native DSD) должны быть 
   i2s_out/дисплеем/GT911/Wi-Fi нет;
 - MCLK фоно 256fs → 128fs по таблице «Master Clock Frequency» даташита WM8782 (F4).
 Остаток: физическая пайка R49 и железная проверка фазировки — в 0.3/P1-3.
+
+### P1-6. OTA сопроцессора C6 (esp-hosted slave OTA) — диагноз готов, фикс НЕ применён (06.12.2026).
+
+Контекст: обновление прошивки C6 (esp-hosted CP 3.1.0) с хоста P4 по RPC-цепочке
+begin → write → end → activate (пример examples/ota/coprocessor_ota/mcu_host,
+метод Partition OTA; хост-компонент — components/ota_partition/ota_partition.c).
+Симптом: OTABegin проходит, первый же write (chunk 0) возвращает ESP_FAIL за ~9 мс,
+независимо от содержимого образа.
+
+Диагноз (06.12.2026, установлен разбором кода и констант esp-hosted; код не правлен):
+- ota_partition.c пишет чанками 1500 байт (#define CHUNK_SIZE 1500, строка 23);
+- лимит чанка на стороне хоста:
+  EH_HOST_CP_OTA_CHUNK_MAX = ESP_TRANSPORT_SDIO_MAX_BUF_SIZE (1536)
+    − EH_ESP_PAYLOAD_HEADER_V2_OFFSET (20, v2-заголовок, static_assert)
+    − EH_VSERIAL_TLV_OVERHEAD_BYTES (12)
+    − EH_HOST_CP_OTA_PROTO_OVERHEAD (16) = 1488 байт;
+- 1500 > 1488 → первый же чанк отбивается мгновенно в eh_host_cp_ota_write()
+  (проверка до отправки по шине): begin пустой — проходит, write — мгновенный fail.
+- Версии esp-hosted в cp и mcu_host совпадают (component_hash 22b08509…, lock 3.0.0
+  в обоих) — гипотеза расхождения версий снята.
+- OTA-хендлеры на CP включены всегда: eh_cp_feat_system регистрирует cap-бит
+  EH_FEAT_IDX_OTA=0x1 (OTA_BASIC); опция ESP_HOSTED_CP_MCU_OTA_ENABLE в Kconfig
+  rpc_ext_v2 закомментирована (##) и не является выключателем; гипотеза
+  «CP не умеет OTA» снята.
+- c6_flasher — отдельный проект-флешер на esp-serial-flasher (одноразовая прошивка
+  CP по UART), к приёму OTA отношения не имеет; его sdkconfig не трогать.
+
+TODO (применить фикс; правка в mcu_host/components/ota_partition/ota_partition.c):
+- [ ] mcu_host/components/ota_partition/ota_partition.c: добавить
+      #include "eh_host_cp_ota.h";
+- [ ] строка 23: #define CHUNK_SIZE 1500 → #define CHUNK_SIZE EH_HOST_CP_OTA_CHUNK_MAX
+      (1488; макрос вместо числа — лимит не разъедется при обновлении esp-hosted);
+- [ ] idf.py build flash monitor из mcu_host; прогнать полный цикл:
+      прогресс чанков → end → activate (после activate CP перезапускается сам —
+      «caller resets the CP to apply» в eh_host_cp_ota.h);
+- [ ] Контроль: C6 поднялся на новом образе, рекламится как «ESP32-P4-mediacenter»,
+      Wi-Fi с IP;
+- [ ] После успеха вернуть в menuconfig mcu_host обе проверки:
+      Host-Slave version compatibility check; Skip OTA if slave firmware versions match.
+
+Если после фикса падает end/activate (новая ветка):
+- Debug-лог хоста (Component config → Log output → Default log verbosity → Debug);
+  хвост между «Proceeding with OTA» и первой ошибкой покажет resp_event_status
+  ответа C6 (или тишину — команда не дошла до обработчика);
+- при необходимости смотреть обработчики write на CP:
+  coprocessor/features/eh_cp_feat_rpc_ext_v2/src/eh_cp_feat_rpc_ext_v2_dispatcher*.
+
+Пути (в репозитории): {mcu_host,cp,c6_flasher}; mcu_host/sdkconfig не публикуется.
+Статус: 🟡 диагноз установлен, фикс не применён (06.12.2026).
 
 ## B. Важные — надёжность и UX (P2)
 
@@ -378,6 +428,7 @@ PASS=15 FAIL=0, rc=0; на DST-фикстуре — PASS=13 FAIL=0, rc=0. Ожи
 | P1-3 | Native DSD: TX-slave и фазировка | dsd_native.c, схема платы | 2–3 ч + осциллограф | ❌ открыто |
 | P1-4 | OTA-откат на железе | ota_upd.c, main.c, NVS | 30–45 мин | ❌ открыто |
 | P1-5 | Сверка пинов по схеме платы | схема платы, Kconfig | 30 мин | ✅ закрыто (F1–F4 патчи, F5 INFO; пайка R49 — при заливке) |
+| P1-6 | OTA сопроцессора C6: чанк 1500 > лимита RPC 1488 | mcu_host/components/ota_partition/ota_partition.c (в репо) | 15 мин + прогон OTA | 🟡 диагноз готов, фикс не применён (06.12) |
 | P2-1 | Пауза в Native-DSD: mute и DMA | dsd_native.c, decoder.c | 30 мин | ❌ открыто |
 | P2-2 | Мьютекс хуков и очередь команд | main.c, web_ctrl.c, ui.c | 1–2 ч | 🟡 код готов, стресс-тест на железе |
 | P2-3 | Зеркало громкости на слайдер экрана | ui.c, web_ctrl.c | 30 мин | ❌ открыто |

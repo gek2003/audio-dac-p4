@@ -7,6 +7,7 @@
 /* Native eh_host_* API; legacy compat under main/legacy/main.c. */
 
 #include <stdio.h>
+#include <string.h>
 #include <inttypes.h>
 #include "esp_log.h"
 #include "esp_system.h"
@@ -25,6 +26,16 @@
 #include "esp_timer.h"
 #include "esp_app_desc.h"
 #include "esp_check.h"
+#include "esp_netif.h"
+#include "esp_wifi.h"
+#include "lwip/inet.h"
+#include "nimble/nimble_port.h"
+#include "nimble/nimble_port_freertos.h"
+#include "host/ble_hs.h"
+#include "host/util/util.h"
+#include "services/gap/ble_svc_gap.h"
+#include "services/gatt/ble_svc_gatt.h"
+#include "esp_hosted_bt_host_stack.h"
 
 #if CONFIG_OTA_METHOD_HTTPS
 #include "ota_https.h"
@@ -159,6 +170,215 @@ static void activate_and_restart(void)
 	esp_restart();
 }
 
+#if CONFIG_ESP_HOSTED_HOST_FEAT_WIFI
+#include "freertos/semphr.h"
+
+static SemaphoreHandle_t s_wifi_sem;
+
+static void wifi_test_event_handler(void *arg, esp_event_base_t base,
+                                    int32_t id, void *data)
+{
+        if (base == WIFI_EVENT) {
+                switch (id) {
+                case WIFI_EVENT_STA_START:
+                        ESP_LOGI(TAG, "STA started");
+                        /* коннект запускаем явно, после скана */
+                        break;
+                case WIFI_EVENT_STA_DISCONNECTED:
+                        ESP_LOGW(TAG, "STA disconnected, reconnecting...");
+                        esp_wifi_connect();
+                        break;
+                default:
+                        break;
+                }
+        } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+                ip_event_got_ip_t *evt = (ip_event_got_ip_t *)data;
+                ESP_LOGI(TAG, "GOT IP: " IPSTR, IP2STR(&evt->ip_info.ip));
+                xSemaphoreGive(s_wifi_sem);
+        }
+}
+
+static void wifi_test_start(void)
+{
+        esp_err_t err;
+
+        ESP_ERROR_CHECK(esp_netif_init());
+        (void)esp_netif_create_default_wifi_sta();
+
+        wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+        ESP_ERROR_CHECK(esp_wifi_init(&cfg));
+
+        ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID,
+                        wifi_test_event_handler, NULL));
+        ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP,
+                        wifi_test_event_handler, NULL));
+
+        ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
+        wifi_config_t wc = { 0 };
+        strlcpy((char *)wc.sta.ssid, CONFIG_WIFI_TEST_SSID, sizeof(wc.sta.ssid));
+        strlcpy((char *)wc.sta.password, CONFIG_WIFI_TEST_PASSWORD,
+                        sizeof(wc.sta.password));
+        wc.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
+        ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+        ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wc));
+        ESP_ERROR_CHECK(esp_wifi_start());
+
+        /* Скан на свободном радио: ещё не подключены */
+        wifi_scan_config_t scan_cfg = { 0 };
+        err = esp_wifi_scan_start(&scan_cfg, true); /* блокирующий */
+        if (err == ESP_OK) {
+                uint16_t num = 12;
+                wifi_ap_record_t aps[12];
+                ESP_ERROR_CHECK(esp_wifi_scan_get_ap_records(&num, aps));
+                ESP_LOGI(TAG, "Scan found %u APs", num);
+                for (int i = 0; i < num; i++) {
+                        ESP_LOGI(TAG, "  [%2d] %s ch=%d rssi=%d", i,
+                                        aps[i].ssid, aps[i].primary, aps[i].rssi);
+                }
+        } else {
+                ESP_LOGW(TAG, "Scan failed: %s", esp_err_to_name(err));
+        }
+
+        /* Теперь подключаемся */
+        ESP_LOGI(TAG, "Connecting to %s ...", CONFIG_WIFI_TEST_SSID);
+        ESP_ERROR_CHECK(esp_wifi_connect());
+
+        /* Ждём IP до 20 секунд */
+        s_wifi_sem = xSemaphoreCreateBinary();
+        if (xSemaphoreTake(s_wifi_sem, pdMS_TO_TICKS(20000))) {
+                ESP_LOGI(TAG, "Wi-Fi test: OK");
+        } else {
+                ESP_LOGE(TAG, "Wi-Fi test: no IP in 20 s");
+        }
+}
+#endif /* CONFIG_ESP_HOSTED_HOST_FEAT_WIFI */
+
+/* ===================== BLE: GATT-периферия (приёмник команд) ============== */
+
+static const char *TAG_BLE = "ble";
+static uint8_t  s_own_addr_type;
+static uint16_t s_conn_handle = 0xFFFF;
+
+/* Команда от пульта: пульт пишет байты сюда */
+static uint8_t s_cmd_buf[32];
+
+static int gatt_access_cmd(uint16_t conn_handle, uint16_t attr_handle,
+                           struct ble_gatt_access_ctxt *ctxt, void *arg)
+{
+    (void)conn_handle; (void)arg;
+    switch (ctxt->op) {
+    case BLE_GATT_ACCESS_OP_WRITE_CHR: {
+        uint16_t len = OS_MBUF_PKTLEN(ctxt->om);
+        if (len > sizeof(s_cmd_buf)) len = sizeof(s_cmd_buf);
+        int rc = ble_hs_mbuf_to_flat(ctxt->om, s_cmd_buf, len, NULL);
+        ESP_LOGI(TAG_BLE, "cmd received, len=%u rc=%d", len, rc);
+        /* TODO: здесь потом разбор команд пульта */
+        return rc;
+    }
+    case BLE_GATT_ACCESS_OP_READ_CHR:
+        return os_mbuf_append(ctxt->om, s_cmd_buf, sizeof(s_cmd_buf));
+    default:
+        return BLE_ATT_ERR_UNLIKELY;
+    }
+}
+
+/* Custom 128-bit service + char UUIDs */
+static const ble_uuid128_t SVC_UUID = BLE_UUID128_INIT(
+    0x00, 0x00, 0x00, 0xCC, 0x00, 0x00, 0x10, 0x00,
+    0x80, 0x00, 0x00, 0x80, 0x5f, 0x9b, 0x34, 0xfb);
+static const ble_uuid128_t CMD_CHAR_UUID = BLE_UUID128_INIT(
+    0x01, 0xFF, 0x00, 0xCC, 0x00, 0x00, 0x10, 0x00,
+    0x80, 0x00, 0x00, 0x80, 0x5f, 0x9b, 0x34, 0xfb);
+
+static const struct ble_gatt_svc_def s_gatt_svcs[] = {
+    {
+        .type            = BLE_GATT_SVC_TYPE_PRIMARY,
+        .uuid            = &SVC_UUID.u,
+        .characteristics = (struct ble_gatt_chr_def[]) {
+            {
+                .uuid      = &CMD_CHAR_UUID.u,
+                .access_cb = gatt_access_cmd,
+                .flags     = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_READ,
+            },
+            { 0 },
+        },
+    },
+    { 0 },
+};
+
+static int bleprph_gap_event(struct ble_gap_event *event, void *arg);
+
+static void bleprph_advertise(void)
+{
+    struct ble_gap_adv_params adv_params = {0};
+
+    struct ble_hs_adv_fields fields = {0};
+    const char *name = "ESP32-P4-mediacenter";
+    int rc;
+
+    fields.flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
+    fields.name = (uint8_t *)name;
+    fields.name_len = strlen(name);
+    fields.name_is_complete = 1;
+
+    rc = ble_gap_adv_set_fields(&fields);
+    if (rc) { ESP_LOGE(TAG_BLE, "adv_set_fields: %d", rc); return; }
+    adv_params.conn_mode = BLE_GAP_CONN_MODE_UND;
+    adv_params.disc_mode = BLE_GAP_DISC_MODE_GEN;
+    adv_params.itvl_min = 160;   /* 160 * 0.625 ms = 100 ms */
+    adv_params.itvl_max = 320;   /* 320 * 0.625 ms = 200 ms */
+    rc = ble_gap_adv_start(s_own_addr_type, NULL, BLE_HS_FOREVER,
+                           &adv_params, bleprph_gap_event, NULL);
+    if (rc) { ESP_LOGE(TAG_BLE, "adv_start: %d", rc); return; }
+    ESP_LOGI(TAG_BLE, "advertising as \"%s\"", name);
+}
+
+static int bleprph_gap_event(struct ble_gap_event *event, void *arg)
+{
+    (void)arg;
+    switch (event->type) {
+    case BLE_GAP_EVENT_CONNECT:
+        if (event->connect.status == 0) {
+            s_conn_handle = event->connect.conn_handle;
+            ESP_LOGI(TAG_BLE, "connected, handle=%u", s_conn_handle);
+        } else {
+            ESP_LOGE(TAG_BLE, "connect failed: %d", event->connect.status);
+            bleprph_advertise();
+        }
+        return 0;
+    case BLE_GAP_EVENT_DISCONNECT:
+        ESP_LOGI(TAG_BLE, "disconnected, reason=%d", event->disconnect.reason);
+        s_conn_handle = 0xFFFF;
+        bleprph_advertise();
+        return 0;
+    default:
+        return 0;
+    }
+}
+
+static void ble_on_sync(void)
+{
+    int rc = ble_hs_util_ensure_addr(0);
+    if (rc) { ESP_LOGE(TAG_BLE, "ensure_addr: %d", rc); return; }
+    rc = ble_hs_id_infer_auto(0, &s_own_addr_type);
+    if (rc) { ESP_LOGE(TAG_BLE, "id_infer_auto: %d", rc); return; }
+    bleprph_advertise();
+}
+
+static void ble_on_reset(int reason)
+{
+    ESP_LOGW(TAG_BLE, "NimBLE reset, reason=%d", reason);
+}
+
+static void nimble_host_task(void *arg)
+{
+    (void)arg;
+    nimble_port_run();
+    nimble_port_freertos_deinit();
+}
+
+/* ============================== app_main ================================= */
+
 void app_main(void)
 {
 	ESP_LOGI(TAG, "Initializing ESP-Hosted...");
@@ -167,15 +387,6 @@ void app_main(void)
 	ESP_ERROR_CHECK(eh_host_init(NULL));
 	ESP_ERROR_CHECK(eh_host_connect_to_slave());
 	ESP_LOGI(TAG, "ESP-Hosted initialized successfully");
-
-#ifdef CONFIG_OTA_VERSION_CHECK_HOST_SLAVE
-	int version_check = check_version_compatibility();
-	if (version_check == 0) {
-		ESP_LOGI(TAG, "Versions compatible - OTA not required");
-		return;
-	}
-#endif
-
 	ESP_LOGI(TAG, "Starting slave OTA update...");
 	int ret = perform_slave_ota();
 
@@ -187,4 +398,36 @@ void app_main(void)
 	} else {
 		ESP_LOGE(TAG, "OTA failed with error: %s", esp_err_to_name(ret));
 	}
+
+#if CONFIG_ESP_HOSTED_HOST_FEAT_WIFI
+        wifi_test_start();
+#endif
+
+#if CONFIG_ESP_HOSTED_HOST_FEAT_BT
+    /* --- BT: NimBLE поверх esp-hosted HCI (SDIO) --- */
+    {
+        esp_hosted_bt_host_stack_cfg_t bt_cfg = ESP_HOSTED_BT_HOST_STACK_CONFIG_DEFAULT();
+        ESP_ERROR_CHECK(esp_hosted_bt_host_stack_setup(&bt_cfg));
+        ESP_ERROR_CHECK(nimble_port_init());
+        ble_hs_cfg.sync_cb  = ble_on_sync;
+        ble_hs_cfg.reset_cb = ble_on_reset;
+        ble_svc_gap_init();
+        ble_svc_gatt_init();
+        if (ble_gatts_count_cfg(s_gatt_svcs) != 0 ||
+            ble_gatts_add_svcs(s_gatt_svcs) != 0) {
+            ESP_LOGE(TAG_BLE, "GATT service registration failed");
+        }
+        ble_svc_gap_device_name_set("ESP32-P4-mediacenter");
+        nimble_port_freertos_init(nimble_host_task);
+        ESP_LOGI(TAG, "NimBLE init done");
+    }
+#endif
+
+#ifdef CONFIG_OTA_VERSION_CHECK_HOST_SLAVE
+	int version_check = check_version_compatibility();
+	if (version_check == 0) {
+		ESP_LOGI(TAG, "Versions compatible - OTA not required");
+		return;
+	}
+#endif
 }

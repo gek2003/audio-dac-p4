@@ -10,5 +10,5 @@ endif()
 # all three method components unconditionally — main.c picks the one to use.
 idf_component_register(SRCS "${_main_src}"
                        INCLUDE_DIRS "."
-                       REQUIRES esp_hosted console esp_timer
+                       REQUIRES esp_hosted console esp_timer bt nvs_flash
                        PRIV_REQUIRES esp_app_format ota_https ota_littlefs ota_partition)
