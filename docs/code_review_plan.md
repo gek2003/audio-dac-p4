@@ -117,7 +117,7 @@ GPIO14–17 (фоно-ADC) и DATA2/DATA_CLK (Native DSD) должны быть 
 - MCLK фоно 256fs → 128fs по таблице «Master Clock Frequency» даташита WM8782 (F4).
 Остаток: физическая пайка R49 и железная проверка фазировки — в 0.3/P1-3.
 
-### P1-6. OTA сопроцессора C6 (esp-hosted slave OTA) — диагноз готов, фикс НЕ применён (06.12.2026).
+### P1-6. OTA сопроцессора C6 (esp-hosted slave OTA) — ЗАКРЫТО ✅ (07.12.2026).
 
 Контекст: обновление прошивки C6 (esp-hosted CP 3.1.0) с хоста P4 по RPC-цепочке
 begin → write → end → activate (пример examples/ota/coprocessor_ota/mcu_host,
@@ -125,7 +125,7 @@ begin → write → end → activate (пример examples/ota/coprocessor_ota/
 Симптом: OTABegin проходит, первый же write (chunk 0) возвращает ESP_FAIL за ~9 мс,
 независимо от содержимого образа.
 
-Диагноз (06.12.2026, установлен разбором кода и констант esp-hosted; код не правлен):
+Диагноз (06.12.2026; фикс применён 07.12.2026):
 - ota_partition.c пишет чанками 1500 байт (#define CHUNK_SIZE 1500, строка 23);
 - лимит чанка на стороне хоста:
   EH_HOST_CP_OTA_CHUNK_MAX = ESP_TRANSPORT_SDIO_MAX_BUF_SIZE (1536)
@@ -143,28 +143,39 @@ begin → write → end → activate (пример examples/ota/coprocessor_ota/
 - c6_flasher — отдельный проект-флешер на esp-serial-flasher (одноразовая прошивка
   CP по UART), к приёму OTA отношения не имеет; его sdkconfig не трогать.
 
-TODO (применить фикс; правка в mcu_host/components/ota_partition/ota_partition.c):
-- [ ] mcu_host/components/ota_partition/ota_partition.c: добавить
-      #include "eh_host_cp_ota.h";
-- [ ] строка 23: #define CHUNK_SIZE 1500 → #define CHUNK_SIZE EH_HOST_CP_OTA_CHUNK_MAX
-      (1488; макрос вместо числа — лимит не разъедется при обновлении esp-hosted);
-- [ ] idf.py build flash monitor из mcu_host; прогнать полный цикл:
-      прогресс чанков → end → activate (после activate CP перезапускается сам —
-      «caller resets the CP to apply» в eh_host_cp_ota.h);
-- [ ] Контроль: C6 поднялся на новом образе, рекламится как «ESP32-P4-mediacenter»,
-      Wi-Fi с IP;
-- [ ] После успеха вернуть в menuconfig mcu_host обе проверки:
-      Host-Slave version compatibility check; Skip OTA if slave firmware versions match.
+Что сделано (07.12.2026, железо):
+- [x] Фикс применён: mcu_host/components/ota_partition/ota_partition.c —
+      include "eh_host_cp_ota.h", CHUNK_SIZE = EH_HOST_CP_OTA_CHUNK_MAX (1488);
+      оверрайд через #ifndef сохранён.
+- [x] По ходу вскрыта вторая (основная) причина первого отказа: в партиции slave_fw
+      лежал не app-образ, а дамп флеша C6 — парсер «увидел» только загрузочную часть
+      (22112 Б, 3 сегмента в SRAM), app_desc у загрузчика отсутствует, вместо версии
+      парсер вытащил мусор по фиксированному смещению. ESP_ERR_OTA_SPI_MODE_MISMATCH
+      (0x1508) возвращал слейв на валидации заголовка первого чанка. Замена:
+      tools/our_bt.bin -> slave_fw_bin/network_adapter_esp32c6.bin + esptool
+      write_flash 0x5f0000 (1 150 304 Б, хеш сошёлся).
+- [x] Полный цикл begin -> write -> end -> activate прошёл дважды подряд:
+      desc распознан честно (version='c661544-dirty', project='eh_cp_wifi_sta',
+      5 сегментов), Sent 1150320 bytes, «Slave firmware version: 3.1.0»,
+      activate, рестарт хоста для resync с slave. 774 чанка (773x1488 + 76).
+      Фактический размер 1150320 — ранний прогноз 1150300 не учёл заголовки
+      сегментов (+20 Б; на решение не влияет).
+- [x] Читается контроль заголовка: magic E9, 5 сегментов, DIO/20 МГц/1 МБ,
+      chip_id 0x000D (C6), entry 0x40800590 — совпадает с our_bt.
 
-Если после фикса падает end/activate (новая ветка):
-- Debug-лог хоста (Component config → Log output → Default log verbosity → Debug);
-  хвост между «Proceeding with OTA» и первой ошибкой покажет resp_event_status
-  ответа C6 (или тишину — команда не дошла до обработчика);
-- при необходимости смотреть обработчики write на CP:
-  coprocessor/features/eh_cp_feat_rpc_ext_v2/src/eh_cp_feat_rpc_ext_v2_dispatcher*.
-
-Пути (в репозитории): {mcu_host,cp,c6_flasher}; mcu_host/sdkconfig не публикуется.
-Статус: 🟡 диагноз установлен, фикс не применён (06.12.2026).
+Открытые следствия (не блокеры P1-6, перенесены в план):
+- [ ] capabilities C6 сменились 0x0d (WLAN+HCI-over-SDIO+BLE) -> 0x01 (только WLAN):
+      в our_bt BT не заявлен. Проверить на железе BLE-рекламу «ESP32-P4-mediacenter»
+      (nRF Connect / скан); если BLE нужен — включить BT в сборке cp_c6
+      (CONFIG_BT_ENABLED, HCI-транспорт) либо вернуть network_adapter с BT.
+- [ ] Тест-пример host_performs_slave_ota гоняет OTA при КАЖДОЙ загрузке хоста
+      (проверка версий отключена) — бесконечный цикл перепрошивки. В основном
+      приложении запускать OTA по требованию (веб-кнопка/сверка версий), не при старте.
+- [ ] Укрепление парсера (перенос из старого TODO): требовать валидный app_desc
+      (magic 0xABCD5432) ДО отправки; обрабатывать ext-заголовок (байт 0x18 = 0xEE ->
+      сдвиг сегментов и desc на 16); вернуть обе проверки в menuconfig
+      (Host-Slave version compatibility; Skip OTA if slave firmware versions match) —
+      для этого задать PROJECT_VER в сборке cp_c6 (сейчас в our_bt вместо версии пусто).
 
 ## B. Важные — надёжность и UX (P2)
 
@@ -327,6 +338,117 @@ PASS=15 FAIL=0, rc=0; на DST-фикстуре — PASS=13 FAIL=0, rc=0. Ожи
 на живом треке 01 — «~90–95%».
 
 
+### P2-7. Фаза 2: USB Audio Class 2 (плеер как UAC2-приёмник для ПК/телефона) (30.11.2026, код-каркас готов 07.12.2026).
+Цель: «подключил ноутбук/телефон кабелем — играешь через плеер». HS Type-C —
+аудио для ПК (P4 — устройство UAC2), FS-порт (GPIO24/25) остаётся USB-хостом
+флешки; MSC и UAC2 — композит поверх уже заведённого TinyUSB
+(espressif/esp_tinyusb ^3.0 — MSC уже работает, стек/PHY/порт общие).
+Компонент: espressif/usb_device_uac (ESP-IoT-Solution, работает на P4;
+ASYNC + feedback, колбэки output_cb/input_cb/set_mute_cb/set_volume_cb —
+громкость/мьют с хоста заводятся в I2C-громкость Arvin). Пропускная
+способность: стерео 32/384 кГц ~6 МБ/с — мелочь для HS; ограничение стека
+32-бит/384 кГц. Каркас дескрипторов и обработчиков: tools/uac2_descriptors.c
+(геометрия CS=8/IT=17/FU=18/OT=12/AS_GENERAL=16/TypeI=6/EP_GENERAL=8;
+wMaxPacketSize alt-44,1 = 360 = ceil(352800/8000)*8 — в черновике стояли
+невалидные 353; bNumInterfaces standalone = 2; при встройке в композит с MSC
+пересчитать bNumInterfaces/bFirstInterface и сдвинуть номера интерфейсов).
+Этапы:
+- Этап 1 (вечер): usb_device_uac, стерео 48k, feedback от FIFO
+  (AUDIO_FEEDBACK_METHOD_FIFO_COUNT — рекомендуемый метод Espressif),
+  громкость -> I2C. Проверить на Linux/Win.
+- Этап 2: multi-rate дескрипторы (GET_RANGE/SET_CUR через Clock Source;
+  alt-настройки по семействам 44,1/48 — wMaxPacketSize 360/384) +
+  перестройка I2S под частоту ПК. Тест: 44,1 -> 96 -> 192 без ресемплинга
+  в WASAPI exclusive. Телефонный полигон: UAPP в логе USB-устройства
+  показывает весь список частот из GET_RANGE — бесплатный тестер дескрипторов
+  (также Neutron Player, Poweramp v3; iPhone — только через системный микшер,
+  бит-перфект не вариант; Android-кабель: полный C-C с линиями CC или
+  C->A + переходник A->C; телефон подаёт VBUS, проверить разделение питания).
+- Этап 3 (главный по качеству): перевод I2S в slave от внешнего генератора
+  (кварцы 22,5792/24,576 МГц уже в проекте — переключение 176,4/352,8/705,6),
+  feedback от реального кристалла (fb = fs_ном*8192/8000*(f_факт/f_ном),
+  +-50 ppm компенсируется), FIFO на полуфайле, редкие вставка/пропуск сэмпла.
+  Ограничение P4 slave: bclk_div >= 8 => BCLK <= ~20 МГц (384k/32 при 24,576
+  впритык — учитывать при выборе кварца/разрядности на топовых частотах).
+  Это уровень XU30/Amanero-транспортов. Джиттер APLL (путь A) приемлем как
+  фаза 2.0, но ограничит SINAD выше ~48 кГц — не цель.
+- Этап 4: DoP-детект с USB-потока (176,4/24 с маркером 0x05/0xFA = DoP64)
+  и передача DSD в Arvin по DATA1/DATA2 (путь уже реализован в прошивке).
+  С ПК доступен DoP128 (352,8 кГц); native DSD512 остаётся фичей локальной
+  прошивки. UAPP умеет DoP с телефона.
+Питфоллы (закладывать заранее): GET_RANGE кэшируется хостом на сессию —
+список частот в рантайме не менять; DoP как отдельный AS-интерфейс — новая
+пара alt-настроек, а не новая частота; FU 18/19 байт (bCSourceID) — первый
+подозреваемый, если громкость/мьют не приходят; Volume в FU — знаковое
+16-бит в 1/256 дБ (vol_db = (int16_t)cur / 256.0); Windows-специфика — на
+форуме ASR отмечен «out of range» при узкой полосе значений в esp-слое
+(для стерео не блокер, но время на отладку заложить).
+Статус: каркас готов (tools/uac2_descriptors.c), код не применён.
+
+### P2-8. DLNA-рендерер (телефон «подкидывает» музыку в плеер) (07.12.2026, план).
+
+Контекст: плеер становится DLNA-приёмником — телефон (BubbleUPnP и т.п.) находит
+его по SSDP и играет напрямую в аудиотракт. Протокол — самописный компактный слой
+(SSDP + SOAP + XML); готовой библиотеки под ESP-IDF нет. Аудиотракт не трогается:
+DLNA — это HTTP-источник того же типа, что интернет-радио.
+
+Состав:
+- main/dlna_renderer.c/h — протокол: SSDP (M-SEARCH/NOTIFY, 239.255.255.250:1900),
+  device-описания, SOAP (CM: GetPositionInfo/GetTransportInfo/…; AVT: Play/Pause/
+  Stop/Seek/SetAVTransportURI), RCS: громкость/мьют;
+- main/dlna_hooks.c/h — адаптер на реальные API проекта, без единого TODO;
+- tools/test_dlna.py — прогон SOAP без телефона (шаги 1–8, включая ловушку с
+  экранированными entities в XML).
+
+Ревизия присланного скелета (ошибки найдены до кода):
+- soap_response() — заглушка с несуществующей переменной action_name; заменена на
+  рабочие soap_ok/soap_err;
+- опечатка httpd_resp_send_str_chunk -> httpd_resp_sendstr_chunk (2 места;
+  линкер бы не связал);
+- HTTP_SUBSCRIBE в esp_http_server не существует — таблица URI падала бы на
+  компиляции; event-URI регистрируется как HTTP_GET с честным ответом 501
+  (контрольные точки переходят на поллинг — отмечено и в документе);
+- главный баг: в LOCATION подставлялся ЧУЖОЙ IP — адрес контрольной точки из
+  M-SEARCH (from.sin_addr) в ответе M-SEARCH и адрес мультикаст-группы (239.255.255.250)
+  в NOTIFY; нужно собственный IP через esp_netif_get_ip_info;
+- в NOTIFY уходил порт 0 вместо 1900 — пакеты дропались бы у получателя.
+
+Интеграция (реальные API вместо TODO скелета):
+- pipeline_start_http_source -> decoder_request(url, DEC_TYPE_AUTO, …) (async,
+  не блокирует httpd); сам-игрывание с SD: self-URL -> file:///sdcard/...;
+- pause/resume/stop -> decoder_pause/resume/stop;
+- позиция -> decoder_progress_ext(&pos_ms, &total_ms, &seekable) — конвейер уже
+  считает по декодированным сэмплам; тиковый учёт (resume_pos_s/start_tick) из
+  скелета выброшен, мьютекс в хуках не нужен (декодер потокобезопасен);
+- seek -> decoder_seek(ms) (для радио возвращает ESP_ERR_NOT_SUPPORTED —
+  маппить на SOAP-ошибку);
+- громкость -> публичные обёртки в main.c рядом с ui_h_set_volume/ui_h_set_mute,
+  вниз к es9039_set_volume_db (шаг 0,5 дБ), сохранение в NVS по тем же правилам;
+  маппинг ЛИНЕЙНЫЙ 0% = −127,5 дБ … 100% = 0 дБ — как у REST-пульта; гамма 2,2
+  из скелета отклонена (качельки телефона и веб-пульта дали бы разную громкость,
+  audio_user_volume_db() рассинхронизировалась). Гамму держать как опцию, если
+  линейный покажется тихим в середине;
+- рендерер вешается на существующий сервер web_ctrl (порт 80, отдельный не нужен):
+  в web_ctrl.h добавить геттер httpd-хендла (сейчас статический); старт из main.c
+  после web_ctrl_init.
+
+Этапы:
+1. SSDP + device-описания: плеер виден в приложении телефона;
+2. CM + AVT: SetAVTransportURI (http:// и file://), Play/Pause/Stop;
+3. RCS: громкость/мьют (линейный маппинг, единый с пультом);
+4. GENA: event-URI как HTTP_GET 501 (поллинг); честный SUBSCRIBE — опционально;
+5. Seek + gapless.
+
+Первый риск: multicast до lwIP на мосту P4<->C6 — M-SEARCH может не дойти до
+recvfrom; пока шаг 1 test_dlna.py (пассивный приём) не пройдёт, остальные шаги
+бессмысленны. Второй: iPhone без эксклюзивного доступа гоняет звук через микшер
+iOS с ресемплингом — для бит-перфекта Android-путь (UAPP), iOS — фоново.
+
+Нумерация: в истории закрытия (раздел G) «P2-8–P2-13» — пункты СТАРОГО списка;
+DLNA здесь — новый P2-8 текущего плана, не путать.
+
+Статус: 🟡 план принят (07.12.2026); скелет ревизирован, адаптация не начата.
+
 ### Правки bench v4 (05.12.2026)
 - **Ставка из PROP**: bench v4 читает fs/8 из поля `FS  ` внутри PROP (значение на файловом офсете 60, size8=4) — без захардкоженного 2822400.
 - **Честный МАКС**: median-обнулялка удалена; МАКС считается по фактическим уровням (v3 завышал до 94.3%).
@@ -428,13 +550,15 @@ PASS=15 FAIL=0, rc=0; на DST-фикстуре — PASS=13 FAIL=0, rc=0. Ожи
 | P1-3 | Native DSD: TX-slave и фазировка | dsd_native.c, схема платы | 2–3 ч + осциллограф | ❌ открыто |
 | P1-4 | OTA-откат на железе | ota_upd.c, main.c, NVS | 30–45 мин | ❌ открыто |
 | P1-5 | Сверка пинов по схеме платы | схема платы, Kconfig | 30 мин | ✅ закрыто (F1–F4 патчи, F5 INFO; пайка R49 — при заливке) |
-| P1-6 | OTA сопроцессора C6: чанк 1500 > лимита RPC 1488 | mcu_host/components/ota_partition/ota_partition.c (в репо) | 15 мин + прогон OTA | 🟡 диагноз готов, фикс не применён (06.12) |
+| P1-6 | OTA сопроцессора C6: чанк 1500 > лимита RPC 1488; источник — дамп флеша, а не app-образ | mcu_host/components/ota_partition/ota_partition.c, tools/our_bt.bin | 15 мин + прогон OTA | ✅ закрыто (07.12: Sent 1150320 -> activate -> resync, дважды) |
 | P2-1 | Пауза в Native-DSD: mute и DMA | dsd_native.c, decoder.c | 30 мин | ❌ открыто |
 | P2-2 | Мьютекс хуков и очередь команд | main.c, web_ctrl.c, ui.c | 1–2 ч | 🟡 код готов, стресс-тест на железе |
 | P2-3 | Зеркало громкости на слайдер экрана | ui.c, web_ctrl.c | 30 мин | ❌ открыто |
 | P2-4 | Смоук VU-метров (пауза/DoP/Native/язык) | ui.c, i2s_out.c, vu_meter.c | 1 ч | 🟡 код + симуляция ✅, железо ❌ |
 | P2-5 | Расширение тракта DSD до 6 каналов | dst_dec.c, dsd_dec.c/h, decoder.c, i2s_out.c/h, web_ctrl.c, main.c | 6–8 ч | 🟡 код готов, ждёт железа |
 | P2-6 | Кормление VU на DSD-трактах (DoP/native) | vu_dsd.c/h, dsd_dec.c (dsd_read_dop, dsd_read_raw) | 3–4 ч + симуляция | 🔧 код готов |
+| P2-7 | Фаза 2: UAC2 (плеер как приёмник для ПК/телефона) | tools/uac2_descriptors.c, main (usb_device_uac) | этап 1: вечер | 🔧 каркас готов (код не применён) |
+| P2-8 | DLNA-рендерер (телефон -> плеер по Wi-Fi) | main/dlna_renderer.c, main/dlna_hooks.c, web_ctrl.c/h, main.c | 6–8 ч | 🟡 план принят, код не начат |
 | P3-1 | Пагинация /api/files и кэш плейлиста | usb_flash.c, decoder.c | 1 ч | ❌ открыто |
 | P3-2 | Спектроанализатор: латентность, FFT, затухание | main/spectrum.c + main/spectrum_fft.c | 1–2 ч | ❌ открыто |
 | P4-1 | DSD-пауза «на слух» | dsd_native.c, decoder.c | 30 мин | ❌ открыто |
@@ -453,6 +577,10 @@ PASS=15 FAIL=0, rc=0; на DST-фикстуре — PASS=13 FAIL=0, rc=0. Ожи
 ## G. История закрытия (для справки)
 
 Пункты, которые были закрыты в 3.8–3.10 (не входят в текущий план ревью, но важны для контекста):
+- ✅ v3.12-p4k (07.12.2026): P1-6 закрыт — OTA C6 прошла end-to-end на железе
+  (фикс CHUNK_SIZE = EH_HOST_CP_OTA_CHUNK_MAX; источник заменён с дампа флеша на
+  app-образ our_bt; Sent 1150320 -> activate -> resync, цикл повторён дважды).
+  P2-7: каркас UAC2 в репо + PDF (docs/USB_Audio_Class_2.pdf). P2-8: DLNA — план.
 - ✅ v3.12-p4i (05.12.2026): mono-фикс vu_dsd.c, bench v4 (честный МАКС, ставка из PROP, DST-skip, матрица, моно, LSB-first), фикстура synth_dsd64.dff, обе батареи зелёные (PASS=15/13), правки плана.
 - ✅ P1-1–P1-7: pad-байты, конфликт пинов, счётчик сэмплов, golomb-формула, EOF в арифм. декодере, OTA rollback, pad в общем парсере DFF.
 - ✅ P2-8–P2-13: пауза Native-DSD, единый namespace NVS, мьютекс хуков, очередь команд, зеркало громкости, флаг DSP-теста.
