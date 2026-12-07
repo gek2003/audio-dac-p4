@@ -10,6 +10,23 @@
 > вкладка «Спектр», отдельная вкладка «VU», Native DSD готов (после пайки R49),
 > DST-декодер верифицирован на хосте (cross.dff ok=10 fail=0); железо-смоуки с5–с7 — за P1-2.1.
 
+## Изменения 08.12.2026 (сессия 07–08.12, mcu_host)
+
+- **BT через копроцессор поднят и проверен (закрыто открытое следствие P1-6):**
+  на слейве в sdkconfig.defaults включены `CONFIG_ESP_HOSTED_CP_FEAT_BT=y` и
+  `CONFIG_BT_CTRL_HCI_MODE_VHCI=y`; caps=0x0d устойчиво, HCI over SDIO,
+  на хосте `NimBLE bound to hosted HCI`. Шаг 2 из отчёта и плана закрыт.
+- **BLE GATT-сервис медиацентра в mcu_host/main/main.c:** сервис `CC00…-10fb…`,
+  чара CMD (`01FF…`: Write/Write No Rsp/Read, опкоды 01 play / 02 pause / 03 toggle /
+  04 next / 05 prev / 10+vol / 20 статус), чара STATUS (`02FF…`: Read/Notify,
+  [state, volume]). CCCD NimBLE добавляет сам — ручной дескриптор в таблице
+  давать нельзя (`ble_gatts_count_resources rc=3`).
+- **OTA-цикл слейва переведён на skip:** `CONFIG_OTA_VERSION_CHECK_SLAVEFW_SLAVE=y`,
+  версия слейва возвращена на 3.1.0 (схема 3.1.0-btN для принудительного апдейта —
+  комментарии в cp/CMakeLists.txt). Реклама `ESP32-P4-mediacenter` идёт.
+- **Тест GATT-клиента:** `ble_test/test_gatt.py` (bleak с ноутбука; nRF Connect
+  на телефоне недоступен — AppGallery/RuStore). `ble_test_venv/` — в .gitignore.
+
 ## Изменения v3.12-p4k (07.12.2026)
 
 - **P1-6 закрыт (OTA сопроцессора C6):** фикс чанка применён

@@ -17,3 +17,4 @@ cp/build/
 mcu_host/build/
 c6_flasher/build/
 coprocessor_build/
+ble_test_venv/

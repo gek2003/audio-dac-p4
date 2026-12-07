@@ -171,3 +171,52 @@ cd C:\audio_dac_p4\mcu_host ; idf.py -p COM4 flash monitor
 Контрольные маркеры успешного старта C6: `2nd stage bootloader`, `ESP-Hosted Firmware version :: EH-3.1.0`,
 `Transport used :: SDIO only`, `SDIO_SLAVE: Using SDIO interface`.
 Контрольный маркер хоста: `esp-hosted fw versions: host=3.1.0 coprocessor=3.1.0 (match)`.
+
+---
+
+## 8. Сессия 07–08.12.2026: BT через копроцессор и BLE GATT
+
+**Дата:** 08.12.2026 (сессия 07–08.12.2026)
+**Статус:** ✅ BT работает, BLE GATT-сервис зарегистрирован и рекламируется; команды клиентом ещё не прогнаны.
+
+### 8.1 Сделано (проверено на железе)
+
+- BT через копроцессор (закрывает Шаг 2 раздела 6): в sdkconfig.defaults слейва
+  включены `CONFIG_ESP_HOSTED_CP_FEAT_BT=y` и `CONFIG_BT_CTRL_HCI_MODE_VHCI=y`.
+  Лог хоста: `caps=0x0d`, `HCI over SDIO`, `BLE only`,
+  `esp_hosted_bt_nimble: NimBLE bound to hosted HCI`.
+- OTA слейва переведена на skip-цикл: `CONFIG_OTA_VERSION_CHECK_SLAVEFW_SLAVE=y`
+  на хосте; версия слейва возвращена с 3.1.0-bt1 на 3.1.0. Схема принудительного
+  апдейта 3.1.0-btN — в комментариях cp/CMakeLists.txt.
+- GATT-сервис медиацентра (mcu_host/main/main.c, блок «BLE: GATT-периферия»):
+  CMD-чара `01FF…` (Write/Write No Rsp/Read) с опкодами 01 play / 02 pause /
+  03 toggle / 04 next / 05 prev / 10+vol (0–100) / 20 статус; STATUS-чара `02FF…`
+  (Read/Notify, формат [state, volume], state 0/1/2); SUBSCRIBE-хук с мгновенным
+  notify текущего статуса; сброс подписки при disconnect.
+- Ошибка регистрации GATT устранена: из таблицы убран явный CCCD-дескриптор —
+  NimBLE добавляет CCCD сам для NOTIFY/INDICATE-чар. С ручным дескриптором —
+  `ble_gatts_count_resources rc=3` (BLE_HS_EINVAL) и «GATT service registration failed».
+- Финальный лог старта чистый: OTA not required → Wi-Fi OK (IP 192.168.1.25) →
+  `NimBLE init done` → `ble: advertising as "ESP32-P4-mediacenter"`.
+
+### 8.2 Дополнение к наблюдениям (раздел 5)
+
+6. Явный CCCD-дескриптор в `ble_gatt_svc_def` не нужен — рушит подсчёт ресурсов (rc=3).
+7. Системное меню Bluetooth телефона не подключает BLE GATT-устройства (пытается
+   сопрягать как классическое аудио). Нужен GATT-клиент; на телефоне nRF Connect
+   недоступен (AppGallery/RuStore) — тест делаем с ноутбука (bleak).
+8. `.gitignore`: `ble_test_venv/` игнорировать, а `ble_test/` со скриптом коммитить.
+
+### 8.3 Следующий шаг (при возвращении)
+
+1. Прогнать команды клиентом: `python -m venv C:\audio_dac_p4\ble_test_venv`,
+   `pip install bleak`, затем
+   `C:\audio_dac_p4\ble_test_venv\Scripts\python C:\audio_dac_p4\ble_test\test_gatt.py`.
+   Ожидание: в консоли `notify: state=… volume=…`; в мониторе `ble: connected`,
+   `ble: cmd op=0x01`, `media: play` и т. д.
+2. Подключить аудио-движок (I2S/ES9039Q2M) к `media_*` заготовкам main.c
+   (маркеры TODO в блоке «Медиа-контроллер»).
+3. Зарядить статус-модель: state/volume из реального плеера → `stat_notify()`;
+   пределы громкости согласовать с DAC.
+4. Затем — Шаг 3 раздела 6 (Wi-Fi+BT одновременно), фирменные UUID,
+   опционально пейринг/шифрование GATT.

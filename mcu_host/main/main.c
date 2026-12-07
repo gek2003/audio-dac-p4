@@ -51,123 +51,123 @@ static const char *TAG = "host_performs_slave_ota";
 /* 0 = match, -1 = host newer, 1 = slave newer.  major.minor only. */
 static int compare_versions(uint32_t slave_version)
 {
-	uint32_t host_version = ESP_HOSTED_VERSION_VAL(ESP_HOSTED_VERSION_MAJOR_1,
-			ESP_HOSTED_VERSION_MINOR_1,
-			ESP_HOSTED_VERSION_PATCH_1);
+        uint32_t host_version = ESP_HOSTED_VERSION_VAL(ESP_HOSTED_VERSION_MAJOR_1,
+                        ESP_HOSTED_VERSION_MINOR_1,
+                        ESP_HOSTED_VERSION_PATCH_1);
 
-	slave_version &= 0xFFFFFF00;
-	host_version &= 0xFFFFFF00;
+        slave_version &= 0xFFFFFF00;
+        host_version &= 0xFFFFFF00;
 
-	if (host_version == slave_version) {
-		return 0;
-	} else if (host_version > slave_version) {
+        if (host_version == slave_version) {
+                return 0;
+        } else if (host_version > slave_version) {
 #ifndef CONFIG_ESP_HOSTED_FW_VERSION_MISMATCH_WARNING_SUPPRESS
-		ESP_LOGW(TAG, "Version mismatch: Host [%u.%u.%u] > Co-proc [%u.%u.%u] ==> Upgrade co-proc to avoid RPC timeouts",
-				ESP_HOSTED_VERSION_PRINTF_ARGS(host_version), ESP_HOSTED_VERSION_PRINTF_ARGS(slave_version));
+                ESP_LOGW(TAG, "Version mismatch: Host [%u.%u.%u] > Co-proc [%u.%u.%u] ==> Upgrade co-proc to avoid RPC timeouts",
+                                ESP_HOSTED_VERSION_PRINTF_ARGS(host_version), ESP_HOSTED_VERSION_PRINTF_ARGS(slave_version));
 #endif
-		return -1;
-	} else {
+                return -1;
+        } else {
 #ifndef CONFIG_ESP_HOSTED_FW_VERSION_MISMATCH_WARNING_SUPPRESS
-		ESP_LOGW(TAG, "Version mismatch: Host [%u.%u.%u] < Co-proc [%u.%u.%u] ==> Upgrade host to avoid compatibility issues",
-				ESP_HOSTED_VERSION_PRINTF_ARGS(host_version), ESP_HOSTED_VERSION_PRINTF_ARGS(slave_version));
+                ESP_LOGW(TAG, "Version mismatch: Host [%u.%u.%u] < Co-proc [%u.%u.%u] ==> Upgrade host to avoid compatibility issues",
+                                ESP_HOSTED_VERSION_PRINTF_ARGS(host_version), ESP_HOSTED_VERSION_PRINTF_ARGS(slave_version));
 #endif
-		return 1;
-	}
+                return 1;
+        }
 }
 
 static int check_version_compatibility(void)
 {
-	eh_host_coprocessor_fwver_t slave_version = {0};
-	esp_err_t ret = eh_host_sys_get_cp_fw_version(&slave_version);
+        eh_host_coprocessor_fwver_t slave_version = {0};
+        esp_err_t ret = eh_host_sys_get_cp_fw_version(&slave_version);
 
-	if (ret != ESP_OK) {
-		ESP_LOGW(TAG, "Could not get slave firmware version (error: %s)", esp_err_to_name(ret));
-		ESP_LOGW(TAG, "Proceeding without version compatibility check");
-		return -1;
-	}
+        if (ret != ESP_OK) {
+                ESP_LOGW(TAG, "Could not get slave firmware version (error: %s)", esp_err_to_name(ret));
+                ESP_LOGW(TAG, "Proceeding without version compatibility check");
+                return -1;
+        }
 
-	ESP_LOGI(TAG, "Host firmware version: %d.%d.%d",
-			ESP_HOSTED_VERSION_MAJOR_1, ESP_HOSTED_VERSION_MINOR_1, ESP_HOSTED_VERSION_PATCH_1);
-	ESP_LOGI(TAG, "Slave firmware version: %" PRIu32 ".%" PRIu32 ".%" PRIu32,
-			slave_version.major1, slave_version.minor1, slave_version.patch1);
+        ESP_LOGI(TAG, "Host firmware version: %d.%d.%d",
+                        ESP_HOSTED_VERSION_MAJOR_1, ESP_HOSTED_VERSION_MINOR_1, ESP_HOSTED_VERSION_PATCH_1);
+        ESP_LOGI(TAG, "Slave firmware version: %" PRIu32 ".%" PRIu32 ".%" PRIu32,
+                        slave_version.major1, slave_version.minor1, slave_version.patch1);
 
-	uint32_t slave_ver = ESP_HOSTED_VERSION_VAL(slave_version.major1,
-			slave_version.minor1,
-			slave_version.patch1);
-	return compare_versions(slave_ver);
+        uint32_t slave_ver = ESP_HOSTED_VERSION_VAL(slave_version.major1,
+                        slave_version.minor1,
+                        slave_version.patch1);
+        return compare_versions(slave_ver);
 }
 #endif
 
 static int perform_slave_ota(void)
 {
 #if CONFIG_OTA_METHOD_HTTPS
-	ESP_LOGW(TAG, "Starting OTA via HTTPS");
-	ESP_LOGW(TAG, "URL: %s", CONFIG_OTA_SERVER_URL);
-	return ota_https_perform(CONFIG_OTA_SERVER_URL);
+        ESP_LOGW(TAG, "Starting OTA via HTTPS");
+        ESP_LOGW(TAG, "URL: %s", CONFIG_OTA_SERVER_URL);
+        return ota_https_perform(CONFIG_OTA_SERVER_URL);
 
 #elif CONFIG_OTA_METHOD_LITTLEFS
-	uint8_t delete_after_flash = 0;
+        uint8_t delete_after_flash = 0;
 
-	ESP_LOGW(TAG, "Starting OTA via LittleFS");
+        ESP_LOGW(TAG, "Starting OTA via LittleFS");
   #ifdef CONFIG_OTA_DELETE_FILE_AFTER_FLASH
-	delete_after_flash = 1;
+        delete_after_flash = 1;
   #endif
-	return ota_littlefs_perform(delete_after_flash);
+        return ota_littlefs_perform(delete_after_flash);
 
 #elif CONFIG_OTA_METHOD_PARTITION
-	ESP_LOGW(TAG, "Starting OTA via Partition");
-	ESP_LOGW(TAG, "Partition label: %s", CONFIG_OTA_PARTITION_LABEL);
-	return ota_partition_perform(CONFIG_OTA_PARTITION_LABEL);
+        ESP_LOGW(TAG, "Starting OTA via Partition");
+        ESP_LOGW(TAG, "Partition label: %s", CONFIG_OTA_PARTITION_LABEL);
+        return ota_partition_perform(CONFIG_OTA_PARTITION_LABEL);
 
 #else
-	ESP_LOGE(TAG, "No OTA method configured!");
-	return ESP_FAIL;
+        ESP_LOGE(TAG, "No OTA method configured!");
+        return ESP_FAIL;
 #endif
 }
 
 /* Activates new firmware (slave v2.6.0+) and restarts host to resync. */
 static void activate_and_restart(void)
 {
-	bool activate_supported = false;
-	eh_host_coprocessor_fwver_t slave_version = {0};
+        bool activate_supported = false;
+        eh_host_coprocessor_fwver_t slave_version = {0};
 
-	if (eh_host_sys_get_cp_fw_version(&slave_version) == ESP_OK) {
-		ESP_LOGI(TAG, "Slave firmware version: %" PRIu32 ".%" PRIu32 ".%" PRIu32,
-				slave_version.major1, slave_version.minor1, slave_version.patch1);
+        if (eh_host_sys_get_cp_fw_version(&slave_version) == ESP_OK) {
+                ESP_LOGI(TAG, "Slave firmware version: %" PRIu32 ".%" PRIu32 ".%" PRIu32,
+                                slave_version.major1, slave_version.minor1, slave_version.patch1);
 
-		if ((slave_version.major1 > 2) ||
-				(slave_version.major1 == 2 && slave_version.minor1 > 5)) {
-			activate_supported = true;
-		}
-	} else {
-		ESP_LOGW(TAG, "Could not detect slave version");
-	}
+                if ((slave_version.major1 > 2) ||
+                                (slave_version.major1 == 2 && slave_version.minor1 > 5)) {
+                        activate_supported = true;
+                }
+        } else {
+                ESP_LOGW(TAG, "Could not detect slave version");
+        }
 
-	if (activate_supported) {
-		esp_err_t ret = eh_host_cp_ota_activate();
-		if (ret == ESP_OK) {
-			ESP_LOGI(TAG, "New firmware activated - slave will reboot");
-		} else {
-			ESP_LOGE(TAG, "Failed to activate firmware: %s", esp_err_to_name(ret));
-		}
-	} else {
-		ESP_LOGI(TAG, "Activate API not supported (requires v2.6.0+)");
-	}
+        if (activate_supported) {
+                esp_err_t ret = eh_host_cp_ota_activate();
+                if (ret == ESP_OK) {
+                        ESP_LOGI(TAG, "New firmware activated - slave will reboot");
+                } else {
+                        ESP_LOGE(TAG, "Failed to activate firmware: %s", esp_err_to_name(ret));
+                }
+        } else {
+                ESP_LOGI(TAG, "Activate API not supported (requires v2.6.0+)");
+        }
 
-	ESP_LOGW(TAG, "Restarting host to resync with slave...");
+        ESP_LOGW(TAG, "Restarting host to resync with slave...");
 
-	esp_err_t deinit_rc = eh_host_deinit();
-	if (deinit_rc != ESP_OK) {
-		ESP_LOGW(TAG, "eh_host_deinit failed before restart: %s",
-				esp_err_to_name(deinit_rc));
-	}
+        esp_err_t deinit_rc = eh_host_deinit();
+        if (deinit_rc != ESP_OK) {
+                ESP_LOGW(TAG, "eh_host_deinit failed before restart: %s",
+                                esp_err_to_name(deinit_rc));
+        }
 
-	/* Must outlast the coprocessor's OTA_ACTIVATE_RESTART_TIMEOUT plus its
-	 * boot, measured at ~600 ms.  Resetting it inside the pending-verify
-	 * window makes BOOTLOADER_APP_ROLLBACK revert the update, and the OTA
-	 * silently does not stick. */
-	vTaskDelay(pdMS_TO_TICKS(2000));
-	esp_restart();
+        /* Must outlast the coprocessor's OTA_ACTIVATE_RESTART_TIMEOUT plus its
+         * boot, measured at ~600 ms.  Resetting it inside the pending-verify
+         * window makes BOOTLOADER_APP_ROLLBACK revert the update, and the OTA
+         * silently does not stick. */
+        vTaskDelay(pdMS_TO_TICKS(2000));
+        esp_restart();
 }
 
 #if CONFIG_ESP_HOSTED_HOST_FEAT_WIFI
@@ -262,6 +262,61 @@ static uint16_t s_conn_handle = 0xFFFF;
 /* Команда от пульта: пульт пишет байты сюда */
 static uint8_t s_cmd_buf[32];
 
+/* ---- Медиа-контроллер: заготовка, сюда позже встанет аудио-движок ---- */
+enum { MEDIA_IDLE = 0, MEDIA_PLAYING = 1, MEDIA_PAUSED = 2 };
+
+static uint8_t  s_media_state  = MEDIA_IDLE;
+static uint8_t  s_media_volume = 50;
+
+static void media_play(void)
+{
+        s_media_state = MEDIA_PLAYING;
+        ESP_LOGI(TAG_BLE, "media: play");
+        /* TODO: media_engine_play(); */
+}
+static void media_pause(void)
+{
+        s_media_state = MEDIA_PAUSED;
+        ESP_LOGI(TAG_BLE, "media: pause");
+        /* TODO: media_engine_pause(); */
+}
+static void media_toggle(void)
+{
+        if (s_media_state == MEDIA_PLAYING) media_pause(); else media_play();
+}
+static void media_next(void)
+{
+        ESP_LOGI(TAG_BLE, "media: next");
+        /* TODO: media_engine_next(); */
+}
+static void media_prev(void)
+{
+        ESP_LOGI(TAG_BLE, "media: prev");
+        /* TODO: media_engine_prev(); */
+}
+static void media_set_volume(uint8_t vol)
+{
+        if (vol > 100) vol = 100;
+        s_media_volume = vol;
+        ESP_LOGI(TAG_BLE, "media: volume=%u", vol);
+        /* TODO: media_engine_set_volume(vol); */
+}
+
+/* ---- Статус-чара: [state(1), volume(1)] ---- */
+static uint16_t s_stat_val_handle;   /* заполнит NimBLE при регистрации */
+static uint8_t  s_stat_subscribed;   /* CCCD включён текущим клиентом */
+
+static void stat_notify(void)
+{
+        if (s_conn_handle == 0xFFFF || !s_stat_subscribed) return;
+
+        uint8_t v[2] = { s_media_state, s_media_volume };
+        struct os_mbuf *om = ble_hs_mbuf_from_flat(v, sizeof v);
+        if (!om) { ESP_LOGE(TAG_BLE, "notify: no mbuf"); return; }
+        int rc = ble_gatts_notify_custom(s_conn_handle, s_stat_val_handle, om);
+        if (rc) ESP_LOGW(TAG_BLE, "notify: rc=%d", rc);
+}
+
 static int gatt_access_cmd(uint16_t conn_handle, uint16_t attr_handle,
                            struct ble_gatt_access_ctxt *ctxt, void *arg)
 {
@@ -269,11 +324,24 @@ static int gatt_access_cmd(uint16_t conn_handle, uint16_t attr_handle,
     switch (ctxt->op) {
     case BLE_GATT_ACCESS_OP_WRITE_CHR: {
         uint16_t len = OS_MBUF_PKTLEN(ctxt->om);
-        if (len > sizeof(s_cmd_buf)) len = sizeof(s_cmd_buf);
+        if (len < 1 || len > sizeof(s_cmd_buf)) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
         int rc = ble_hs_mbuf_to_flat(ctxt->om, s_cmd_buf, len, NULL);
-        ESP_LOGI(TAG_BLE, "cmd received, len=%u rc=%d", len, rc);
-        /* TODO: здесь потом разбор команд пульта */
-        return rc;
+        if (rc) return BLE_ATT_ERR_INSUFFICIENT_RES;
+
+        switch (s_cmd_buf[0]) {
+        case 0x01: media_play();   break;            /* play            */
+        case 0x02: media_pause();  break;            /* pause           */
+        case 0x03: media_toggle(); break;            /* play/pause      */
+        case 0x04: media_next();   break;            /* next track      */
+        case 0x05: media_prev();   break;            /* prev track      */
+        case 0x10: if (len < 2) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+                   media_set_volume(s_cmd_buf[1]); break;
+        case 0x20: break;                            /* status request  */
+        default:   return BLE_ATT_ERR_UNLIKELY;      /* неизвестный код */
+        }
+        stat_notify();   /* после любой команды репортим статус */
+        ESP_LOGI(TAG_BLE, "cmd op=0x%02x len=%u", s_cmd_buf[0], len);
+        return 0;
     }
     case BLE_GATT_ACCESS_OP_READ_CHR:
         return os_mbuf_append(ctxt->om, s_cmd_buf, sizeof(s_cmd_buf));
@@ -282,12 +350,23 @@ static int gatt_access_cmd(uint16_t conn_handle, uint16_t attr_handle,
     }
 }
 
+static int gatt_access_stat(uint16_t conn_handle, uint16_t attr_handle,
+                            struct ble_gatt_access_ctxt *ctxt, void *arg)
+{
+    (void)conn_handle; (void)attr_handle; (void)arg;
+    uint8_t v[2] = { s_media_state, s_media_volume };
+    return os_mbuf_append(ctxt->om, v, sizeof v) ? BLE_ATT_ERR_INSUFFICIENT_RES : 0;
+}
+
 /* Custom 128-bit service + char UUIDs */
 static const ble_uuid128_t SVC_UUID = BLE_UUID128_INIT(
     0x00, 0x00, 0x00, 0xCC, 0x00, 0x00, 0x10, 0x00,
     0x80, 0x00, 0x00, 0x80, 0x5f, 0x9b, 0x34, 0xfb);
 static const ble_uuid128_t CMD_CHAR_UUID = BLE_UUID128_INIT(
     0x01, 0xFF, 0x00, 0xCC, 0x00, 0x00, 0x10, 0x00,
+    0x80, 0x00, 0x00, 0x80, 0x5f, 0x9b, 0x34, 0xfb);
+static const ble_uuid128_t STAT_CHAR_UUID = BLE_UUID128_INIT(
+    0x02, 0xFF, 0x00, 0xCC, 0x00, 0x00, 0x10, 0x00,
     0x80, 0x00, 0x00, 0x80, 0x5f, 0x9b, 0x34, 0xfb);
 
 static const struct ble_gatt_svc_def s_gatt_svcs[] = {
@@ -298,7 +377,15 @@ static const struct ble_gatt_svc_def s_gatt_svcs[] = {
             {
                 .uuid      = &CMD_CHAR_UUID.u,
                 .access_cb = gatt_access_cmd,
-                .flags     = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_READ,
+                .flags     = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP
+                           | BLE_GATT_CHR_F_READ,
+            },
+            {
+                .uuid      = &STAT_CHAR_UUID.u,
+                .access_cb = gatt_access_stat,
+                .val_handle = &s_stat_val_handle,
+                .flags     = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY,
+                /* CCCD NimBLE добавляет сам - явный дескриптор не нужен */
             },
             { 0 },
         },
@@ -349,7 +436,16 @@ static int bleprph_gap_event(struct ble_gap_event *event, void *arg)
     case BLE_GAP_EVENT_DISCONNECT:
         ESP_LOGI(TAG_BLE, "disconnected, reason=%d", event->disconnect.reason);
         s_conn_handle = 0xFFFF;
+        s_stat_subscribed = 0;
         bleprph_advertise();
+        return 0;
+    case BLE_GAP_EVENT_SUBSCRIBE:
+        if (event->subscribe.attr_handle == s_stat_val_handle) {
+            s_stat_subscribed = event->subscribe.cur_notify;
+            ESP_LOGI(TAG_BLE, "status notify %s",
+                     s_stat_subscribed ? "on" : "off");
+            if (s_stat_subscribed) stat_notify();  /* сразу текущий статус */
+        }
         return 0;
     default:
         return 0;
@@ -381,23 +477,23 @@ static void nimble_host_task(void *arg)
 
 void app_main(void)
 {
-	ESP_LOGI(TAG, "Initializing ESP-Hosted...");
-	ESP_ERROR_CHECK(nvs_flash_init());
-	ESP_ERROR_CHECK(esp_event_loop_create_default());
-	ESP_ERROR_CHECK(eh_host_init(NULL));
-	ESP_ERROR_CHECK(eh_host_connect_to_slave());
-	ESP_LOGI(TAG, "ESP-Hosted initialized successfully");
-	ESP_LOGI(TAG, "Starting slave OTA update...");
-	int ret = perform_slave_ota();
+        ESP_LOGI(TAG, "Initializing ESP-Hosted...");
+        ESP_ERROR_CHECK(nvs_flash_init());
+        ESP_ERROR_CHECK(esp_event_loop_create_default());
+        ESP_ERROR_CHECK(eh_host_init(NULL));
+        ESP_ERROR_CHECK(eh_host_connect_to_slave());
+        ESP_LOGI(TAG, "ESP-Hosted initialized successfully");
+        ESP_LOGI(TAG, "Starting slave OTA update...");
+        int ret = perform_slave_ota();
 
-	if (ret == ESP_HOSTED_SLAVE_OTA_COMPLETED) {
-		ESP_LOGI(TAG, "OTA completed successfully!");
-		activate_and_restart();
-	} else if (ret == ESP_HOSTED_SLAVE_OTA_NOT_REQUIRED) {
-		ESP_LOGI(TAG, "OTA not required - slave firmware is up to date");
-	} else {
-		ESP_LOGE(TAG, "OTA failed with error: %s", esp_err_to_name(ret));
-	}
+        if (ret == ESP_HOSTED_SLAVE_OTA_COMPLETED) {
+                ESP_LOGI(TAG, "OTA completed successfully!");
+                activate_and_restart();
+        } else if (ret == ESP_HOSTED_SLAVE_OTA_NOT_REQUIRED) {
+                ESP_LOGI(TAG, "OTA not required - slave firmware is up to date");
+        } else {
+                ESP_LOGE(TAG, "OTA failed with error: %s", esp_err_to_name(ret));
+        }
 
 #if CONFIG_ESP_HOSTED_HOST_FEAT_WIFI
         wifi_test_start();
@@ -424,10 +520,10 @@ void app_main(void)
 #endif
 
 #ifdef CONFIG_OTA_VERSION_CHECK_HOST_SLAVE
-	int version_check = check_version_compatibility();
-	if (version_check == 0) {
-		ESP_LOGI(TAG, "Versions compatible - OTA not required");
-		return;
-	}
+        int version_check = check_version_compatibility();
+        if (version_check == 0) {
+                ESP_LOGI(TAG, "Versions compatible - OTA not required");
+                return;
+        }
 #endif
 }
