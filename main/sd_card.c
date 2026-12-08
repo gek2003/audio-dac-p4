@@ -34,11 +34,15 @@ static sd_pwr_ctrl_handle_t s_pwr;
 
 esp_err_t sd_card_init(void)
 {
+    /* На этой плате слот microSD отсутствует — инициализация отключена.
+       Контроллер SDMMC занят esp-hosted (slot 1, связь с C6). */
+    return ESP_ERR_NOT_SUPPORTED;
     if (s_ready) {
         return ESP_OK;
     }
 
     sdmmc_host_t host = SDMMC_HOST_DEFAULT();   /* SDMMC_FREQ_DEFAULT = 20 МГц */
+    host.slot = SDMMC_HOST_SLOT_0;              /* слот 1 занят esp-hosted (SDIO C6) */
 
     /* SD-слот питается от внутреннего LDO P4 (канал 4) — по схеме платы. */
     sd_pwr_ctrl_ldo_config_t ldo_cfg = { .ldo_chan_id = SD_PWR_LDO_CHANNEL };
