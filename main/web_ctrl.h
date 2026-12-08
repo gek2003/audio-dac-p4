@@ -36,6 +36,7 @@
 
 #include <stdbool.h>
 #include "esp_err.h"
+#include "esp_http_server.h"
 #include "ui.h"
 
 #ifdef __cplusplus
@@ -48,6 +49,11 @@ esp_err_t web_ctrl_start(const ui_hooks_t *hooks);
 
 /* Остановить сервер (для полноты API; обычно не нужен). */
 esp_err_t web_ctrl_stop(void);
+
+/* Хендл запущенного сервера (NULL, если не поднят). Для подсоединения
+ * дополнительных модулей к тому же порту 80 — например, DLNA-рендерера
+ * (dlna_renderer_start(web_ctrl_get_server())). */
+httpd_handle_t web_ctrl_get_server(void);
 
 #ifdef __cplusplus
 }

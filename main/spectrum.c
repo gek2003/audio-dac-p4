@@ -47,10 +47,17 @@ typedef struct {
     int16_t last_top[2][SP_MAX_BANDS]; /* последняя отрисованная верхняя строка */
     int16_t last_pk [2][SP_MAX_BANDS]; /* последняя отрисованная строка пика */
 
-    float wrk[2][SP_MAX_BANDS];      /* входные данные */
-    float nv [2][SP_MAX_BANDS];
-    volatile int have_new;
-    portMUX_TYPE mux;
+    /* Обмен writer -> reader: seqlock-lite без блокирующих примитивов.
+     * Writer (аудио-тракт, возможен ISR) пишет в неактивный слот и
+     * атомарно публикует его; reader копирует активный слот с перепроверкой.
+     * Ни критических секций, ни спинлоков — повторный вход невозможен. */
+    float nv [2][2][SP_MAX_BANDS];   /* [слот][канал] — двойной буфер входа */
+    volatile int seq[2];             /* 1 = в слот идёт запись, 0 = слот готов */
+    volatile int wr_sel;             /* активный (опубликованный) слот */
+    uint32_t updates;                /* счётчик публикаций */
+    uint32_t seen;                   /* последняя обработанная публикация */
+
+    float wrk[2][SP_MAX_BANDS];      /* снимок данных для читателя */
 
     uint16_t pal16[SP_MAX_H];
     uint32_t pal32[SP_MAX_H];
@@ -184,7 +191,7 @@ static void reset_bands(void)
             s.last_top[c][i] = s.area_bot + 1;
             s.last_pk [c][i] = s.area_bot + 2;
         }
-    s.have_new = 0;
+    s.seen = __atomic_load_n(&s.updates, __ATOMIC_RELAXED);
 }
 
 static void redraw_all(void)
@@ -240,19 +247,32 @@ void spectrum_set_mode(sp_mode_t mode)
     mode_save(mode);
 }
 
+/* Публичная функция: вызывается из аудио-тракта (задача и/или ISR).
+ * Никаких блокирующих примитивов: только атомарные операции и memcpy
+ * в неактивный слот. Сигнатура сохранена — callers не меняются.
+ * Предполагается один writer (аудио-тракт); при нескольких — гонка
+ * выбора слота без порчи данных reader'а. Смена режима из LVGL и запись
+ * могут на мгновение разойтись в числе полос — транзиент, не падение. */
 void spectrum_update(const float *mono, const float *left, const float *right)
 {
-    portENTER_CRITICAL(&s.mux);
+    int slot = 1 - s.wr_sel;                      /* пишем в неактивный слот */
+    __atomic_store_n(&s.seq[slot], 1, __ATOMIC_RELAXED);      /* слот занят */
+
+    int any = 0;
     if (s.mode == SP_MODE_MONO) {
         if (mono) {
-            memcpy(s.nv[0], mono, sizeof(float) * SP_MONO_BANDS);
-            s.have_new = 1;
+            memcpy(s.nv[slot][0], mono, sizeof(float) * SP_MONO_BANDS);
+            any = 1;
         }
     } else {
-        if (left)  { memcpy(s.nv[0], left,  sizeof(float) * SP_STEREO_BANDS); s.have_new = 1; }
-        if (right) { memcpy(s.nv[1], right, sizeof(float) * SP_STEREO_BANDS); s.have_new = 1; }
+        if (left)  { memcpy(s.nv[slot][0], left,  sizeof(float) * SP_STEREO_BANDS); any = 1; }
+        if (right) { memcpy(s.nv[slot][1], right, sizeof(float) * SP_STEREO_BANDS); any = 1; }
     }
-    portEXIT_CRITICAL(&s.mux);
+
+    __atomic_store_n(&s.seq[slot], 0, __ATOMIC_RELEASE);      /* слот готов */
+    if (!any) return;
+    __atomic_store_n(&s.wr_sel, slot, __ATOMIC_RELEASE);      /* публикация */
+    __atomic_add_fetch(&s.updates, 1, __ATOMIC_RELAXED);
 }
 
 /* ---------- такт отображения: баллистика + отрисовка ---------- */
@@ -262,14 +282,23 @@ static void tick_cb(lv_timer_t *t)
     (void)t;
     const float dt = SP_TICK_MS / 1000.0f;
 
-    int fresh;
-    portENTER_CRITICAL(&s.mux);
-    fresh = s.have_new;
-    if (fresh)
+    /* Снимок входных данных: seqlock-lite, без критических секций.
+     * До 2 попыток; при неуспехе тик просто пропускается. */
+    uint32_t upd = __atomic_load_n(&s.updates, __ATOMIC_RELAXED);
+    int sel = __atomic_load_n(&s.wr_sel, __ATOMIC_RELAXED);
+    int fresh = 0;
+    for (int attempt = 0; attempt < 2 && !fresh; attempt++) {
+        if (__atomic_load_n(&s.seq[sel], __ATOMIC_ACQUIRE) != 0) {
+            sel = 1 - sel;                       /* writer ушёл в другой слот */
+            continue;
+        }
         for (int c = 0; c < 2; c++)
-            memcpy(s.wrk[c], s.nv[c], sizeof(float) * SP_MAX_BANDS);
-    s.have_new = 0;
-    portEXIT_CRITICAL(&s.mux);
+            memcpy(s.wrk[c], s.nv[sel][c], sizeof(float) * SP_MAX_BANDS);
+        if (__atomic_load_n(&s.seq[sel], __ATOMIC_ACQUIRE) == 0) {
+            fresh = (upd != s.seen);
+            s.seen = upd;
+        }
+    }
 
     for (int c = 0; c < 2; c++) {
         int n = (s.mode == SP_MODE_MONO) ? (c == 0 ? SP_MONO_BANDS : 0)

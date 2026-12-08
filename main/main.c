@@ -38,6 +38,8 @@
 #include "es9039q2m_esp32p4_driver.h"
 #include "es9039_fir.h"
 #include "sd_card.h"
+#include "web_ctrl.h"
+#include "dlna_renderer.h"
 #include "usb_msc.h"
 #include "playlist.h"
 #include "ui.h"
@@ -273,6 +275,37 @@ bool audio_user_muted(void)
         return on;
     }
     return s_mute_state;   /* фолбэк без блокировки */
+}
+
+/* --- Публичные обёртки (DLNA P2-8): тот же код, что UI и веб-пульт -------- */
+
+esp_err_t audio_user_set_volume(float db)
+{
+    if (!hook_lock()) return ESP_ERR_INVALID_STATE;
+    vol_apply(db);
+    s_vol_dirty = true;
+    persist_schedule();
+    hook_unlock();
+    return ESP_OK;
+}
+
+esp_err_t audio_user_set_mute(bool on)
+{
+    if (!hook_lock()) return ESP_ERR_INVALID_STATE;
+    s_mute_state = on;
+    (void)es9039_mute(on);
+    hook_unlock();
+    return ESP_OK;
+}
+
+static void ui_h_set_source_url(const char *url);
+
+esp_err_t audio_user_set_source_url(const char *url)
+{
+    /* NVS + playlist_clear вне file:// + wifi_on + async decoder_request —
+     * вся логика уже в ui_h_set_source_url (P4c-5/P2-10: под hook_lock). */
+    ui_h_set_source_url(url);
+    return ESP_OK;
 }
 static void ui_h_set_filter(int preset)
 {
@@ -686,6 +719,16 @@ if (dac_err != ESP_OK) {
     if (uerr != ESP_OK) {
         /* Не фаталим: аудио-тракт должен работать и без экрана */
         ESP_LOGW(TAG, "UI не поднялся: %s", esp_err_to_name(uerr));
+    }
+
+    /* --- Веб-пульт + DLNA-рендерер (P2-8) --------------------------------
+     * Сервер на порту 80; DLNA регистрирует свои URIs в том же httpd —
+     * отдельный порт не нужен. Веб-пульт до этой правки в app_main не
+     * запускался вообще (web_ctrl_start() нигде не вызывался). */
+    if (web_ctrl_start(&s_ui_hooks) == ESP_OK) {
+        dlna_renderer_start(web_ctrl_get_server());
+    } else {
+        ESP_LOGW(TAG, "web_ctrl не поднялся — DLNA тоже не запущен");
     }
 
     /* OTA rollback: если запустилась новая прошивка (pending verify) и всё

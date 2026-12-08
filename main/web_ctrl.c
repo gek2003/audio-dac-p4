@@ -707,7 +707,10 @@ esp_err_t web_ctrl_start(const ui_hooks_t *hooks)
     }
 
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-    cfg.max_uri_handlers = 16;
+    /* P2-8: 19 обработчиков web_ctrl + 10 URIs DLNA — было 16, и три
+     * последних (/api/diag, /api/ota, OPTIONS-префлайт) молча дропались
+     * с warning'ом в логе. 32 с запасом. */
+    cfg.max_uri_handlers = 32;
     cfg.stack_size = 6144;
 
     esp_err_t err = httpd_start(&s_server, &cfg);
@@ -747,6 +750,11 @@ esp_err_t web_ctrl_start(const ui_hooks_t *hooks)
     ESP_LOGI(TAG, "HTTP-пульт запущен: порт 80, %u обработчиков",
              (unsigned)(sizeof(uris) / sizeof(uris[0])));
     return ESP_OK;
+}
+
+httpd_handle_t web_ctrl_get_server(void)
+{
+    return s_server;
 }
 
 esp_err_t web_ctrl_stop(void)

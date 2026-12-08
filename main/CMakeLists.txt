@@ -48,6 +48,8 @@ idf_component_register(
         "dst_dec.c"
         "dsd_native.c"
         "web_ctrl.c"          # веб-пульт: HTTP-сервер порт 80
+        "dlna_renderer.c"     # DLNA: SSDP+SOAP (P2-8)
+        "dlna_hooks.c"        # DLNA: адаптер к аудиоконвейеру (P2-8)
         "ota_upd.c"           # OTA-обновление прошивки (SD/URL)
         "usb_flash.c"         # флешка на OTG FS (GPIO24/25) как источник
         "ui.c"

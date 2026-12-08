@@ -92,6 +92,13 @@ esp_err_t decoder_request(const char *url, decoder_type_t type, bool is_stream_h
 float     audio_user_volume_db(void);
 bool      audio_user_muted(void);
 
+/* Публичные обёртки (DLNA P2-8): тот же код, что кнопки UI и веб-пульт.
+ * Громкость — NVS с отложенной записью (persist_schedule), mute — только
+ * ОЗУ, источник — NVS + playlist_clear вне file:// + wifi_on. */
+esp_err_t audio_user_set_volume(float db);
+esp_err_t audio_user_set_mute(bool on);
+esp_err_t audio_user_set_source_url(const char *url);
+
 /* Точный прогресс: позиция и длительность в мс (+ флаг «можно ли перематывать»).
  * Позиция — по декодированным сэмплам (не по позиции чтения файла). */
 void      decoder_progress_ext(uint32_t *pos_ms, uint32_t *total_ms, bool *seekable);
