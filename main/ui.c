@@ -8,8 +8,9 @@
  *  — bash tools/generate_fonts.sh). Диапазон: латиница 0x20-0x7F,
  *  полная кириллица 0x400-0x4FF, тире/минус, «», №.
  *
- *  Объявлены weak: если файлы шрифтов удалить из сборки, линкер даст NULL
- *  и UI автоматически перейдёт на montserrat (fallback включён в sdkconfig).
+ *  Сильные ссылки на шрифты (P2-9): weak-ссылки линкер вырезал вместе с
+ *  объектными файлами (--gc-sections), обёртки молча падали на montserrat
+ *  без кириллицы. Теперь секции шрифтов удерживаются гарантированно.
  * ============================================================================
  */
 #include "ui.h"
@@ -111,22 +112,41 @@ static const char *const S[STR_COUNT][2] = {
 
 static ui_lang_t s_lang = UI_LANG_RU;
 
-/* шрифты с кириллицей (weak — см. шапку файла) */
-extern const lv_font_t ui_font_ru_40 __attribute__((weak));
-extern const lv_font_t ui_font_ru_28 __attribute__((weak));
-extern const lv_font_t ui_font_ru_16 __attribute__((weak));
+/* шрифты с кириллицей (P2-9: сильные ссылки — gc-sections не вырежет) */
+extern const lv_font_t ui_font_ru_40;
+extern const lv_font_t ui_font_ru_28;
+extern const lv_font_t ui_font_ru_16;
+
+/* Маппинг размеров (P2-13): основной текст 40 px — по пользовательскому
+ * ориентиру «комфортный индикатор f/dB». f_small — вкладки/тема/клавиатура.
+ * Иконки LVGL (LV_SYMBOL_*) есть только в montserrat: в Noto их нет,
+ * поэтому значки плеера и списков рисуем montserrat'ом. */
+extern const lv_font_t lv_font_montserrat_28;
+extern const lv_font_t lv_font_montserrat_40;
 
 static const lv_font_t *f_huge(void)
 {
-    return &ui_font_ru_40 ? &ui_font_ru_40 : &lv_font_montserrat_40;
+    return &ui_font_ru_40;
 }
 static const lv_font_t *f_big(void)
 {
-    return &ui_font_ru_28 ? &ui_font_ru_28 : &lv_font_montserrat_28;
+    return &ui_font_ru_40;
 }
 static const lv_font_t *f_norm(void)
 {
-    return &ui_font_ru_16 ? &ui_font_ru_16 : &lv_font_montserrat_16;
+    return &ui_font_ru_40;
+}
+static const lv_font_t *f_small(void)
+{
+    return &ui_font_ru_28;
+}
+static const lv_font_t *f_icon(void)
+{
+    return &lv_font_montserrat_28;
+}
+static const lv_font_t *f_icon_big(void)
+{
+    return &lv_font_montserrat_40;
 }
 
 static ui_hooks_t s_hooks;   /* любое поле может быть NULL — UI это учитывает */
@@ -629,6 +649,7 @@ static lv_obj_t *ui_list_add_button(lv_obj_t *parent, const char *icon, const ch
 
     lv_obj_t *ic = lv_label_create(btn);
     lv_label_set_text(ic, icon);
+    lv_obj_set_style_text_font(ic, f_icon(), 0);
     lv_obj_set_style_pad_right(ic, 8, 0);
 
     lv_obj_t *lbl = lv_label_create(btn);
@@ -1187,7 +1208,7 @@ static void radio_refresh(void)
     int n = stations_count();
     if (n == 0) {
         lv_obj_t *btn = ui_list_add_button(s_radio_list, LV_SYMBOL_BELL, S[STR_ST_EMPTY][s_lang]);
-        lv_obj_set_style_text_font(lv_obj_get_child(btn, 0), f_norm(), 0);
+        lv_obj_set_style_text_font(lv_obj_get_child(btn, 0), f_icon(), 0);
         lv_obj_set_style_text_color(btn, lv_color_hex(0x808890), 0);
         return;
     }
@@ -1195,7 +1216,7 @@ static void radio_refresh(void)
         const station_t *st = stations_get(i);
         if (st == NULL) continue;
         lv_obj_t *btn = ui_list_add_button(s_radio_list, LV_SYMBOL_BELL, st->name);
-        lv_obj_set_style_text_font(lv_obj_get_child(btn, 0), f_norm(), 0);
+        lv_obj_set_style_text_font(lv_obj_get_child(btn, 0), f_icon(), 0);
         char *url = lv_malloc(strlen(st->url) + 1);
         if (url != NULL) {
             strcpy(url, st->url);
@@ -1478,7 +1499,7 @@ static void build_home(lv_obj_t *c)
     lv_obj_set_size(s_prev_btn, 88, 64);
     lv_obj_align(s_prev_btn, LV_ALIGN_TOP_MID, -160, 380);
     s_prev_icon = lv_label_create(s_prev_btn);
-    lv_obj_set_style_text_font(s_prev_icon, f_huge(), 0);
+    lv_obj_set_style_text_font(s_prev_icon, f_icon_big(), 0);
     lv_label_set_text(s_prev_icon, LV_SYMBOL_PREV);
     lv_obj_center(s_prev_icon);
     lv_obj_add_event_cb(s_prev_btn, on_prev, LV_EVENT_CLICKED, NULL);
@@ -1487,7 +1508,7 @@ static void build_home(lv_obj_t *c)
     lv_obj_set_size(s_pp_btn, 120, 64);
     lv_obj_align(s_pp_btn, LV_ALIGN_TOP_MID, 0, 380);
     s_pp_icon = lv_label_create(s_pp_btn);
-    lv_obj_set_style_text_font(s_pp_icon, f_huge(), 0);
+    lv_obj_set_style_text_font(s_pp_icon, f_icon_big(), 0);
     lv_label_set_text(s_pp_icon, LV_SYMBOL_PLAY);
     lv_obj_center(s_pp_icon);
     lv_obj_add_event_cb(s_pp_btn, on_play_pause, LV_EVENT_CLICKED, NULL);
@@ -1496,7 +1517,7 @@ static void build_home(lv_obj_t *c)
     lv_obj_set_size(s_next_btn, 88, 64);
     lv_obj_align(s_next_btn, LV_ALIGN_TOP_MID, 160, 380);
     lv_obj_t *nxt_icon = lv_label_create(s_next_btn);
-    lv_obj_set_style_text_font(nxt_icon, f_huge(), 0);
+    lv_obj_set_style_text_font(nxt_icon, f_icon_big(), 0);
     lv_label_set_text(nxt_icon, LV_SYMBOL_NEXT);
     lv_obj_center(nxt_icon);
     lv_obj_add_event_cb(s_next_btn, on_next, LV_EVENT_CLICKED, NULL);
@@ -1725,6 +1746,13 @@ esp_err_t ui_init(i2c_master_bus_handle_t bus, const ui_hooks_t *hooks)
     }
 
     lvgl_port_lock(0);
+    /* P2-9: тема с кириллическим шрифтом по умолчанию — все элементы,
+     * у которых шрифт не задан явно (вкладки tabview и т.п.), берут его. */
+    lv_theme_default_init(lv_display_get_default(),
+                          lv_palette_main(LV_PALETTE_BLUE),
+                          lv_palette_main(LV_PALETTE_RED),
+                          true,   /* тёмная тема под фон 0x101418 */
+                          f_small());
     ui_rebuild();
     if (!s_diag_timer_done) {
         lv_timer_create(diag_tick, 1000, NULL);
@@ -1738,3 +1766,4 @@ esp_err_t ui_init(i2c_master_bus_handle_t bus, const ui_hooks_t *hooks)
     lvgl_port_unlock();
     return ESP_OK;
 }
+

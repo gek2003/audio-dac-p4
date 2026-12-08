@@ -145,10 +145,11 @@ esp_err_t ui_display_init(void)
         .vres = PANEL_H,
         .color_format = LV_COLOR_FORMAT_RGB565,
         .rotation = {
-            /* горизонтальная ориентация: 1280x720.
-             * Если картинка «повёрнута не туда» — поменяйте mirror_x/mirror_y. */
-            .swap_xy = true,
-            .mirror_x = true,
+            /* Нейтральная конфигурация (P2-13): панель физически портретная,
+             * ориентацию задаёт lv_display_set_rotation ниже — порт сам
+             * поворачивает вывод и трансформирует координаты тача. */
+            .swap_xy = false,
+            .mirror_x = false,
             .mirror_y = false,
         },
         .flags = {
@@ -164,6 +165,11 @@ esp_err_t ui_display_init(void)
         ESP_LOGE(TAG, "lvgl_port_add_disp_dsi failed");
         return ESP_ERR_NO_MEM;
     }
+    /* P2-13: ландшафт через рантайм-поворот (референс Waveshare ESP32-P4 DSI).
+     * ROT_270 подобран по тесту: ROT_90 давал картинку «вверх ногами». */
+    lvgl_port_lock(0);
+    lv_display_set_rotation(s_disp, LV_DISPLAY_ROTATION_270);
+    lvgl_port_unlock();
     ESP_LOGI(TAG, "LVGL display OK (1280x720, rot 90)");
     return ESP_OK;
 }

@@ -43,6 +43,7 @@
 #include "audio_pipeline.h"
 #include "playlist.h"
 #include "stations.h"
+#include "nvs.h"
 #include "sd_card.h"
 #include "usb_flash.h"
 #include "phono_adc.h"
@@ -667,6 +668,132 @@ static esp_err_t api_diag(httpd_req_t *req)
  * mute, prev/play/next, URL источника, файлы SD (навигация по папкам),
  * станции. Статус обновляется каждые 2 с, кнопка play меняет иконку. */
 
+/* --- /wifi: настройка сети через браузер (как в роутерах) ------------------
+ * GET /wifi              — форма: SSID (предзаполнен), пароль, статус сети.
+ * GET /wifi?ssid=...     — сохранить и подключить: тот же хук, что кнопка
+ *                          «Подключить» на экране (NVS + wifi_set_credentials).
+ * Пароль: пустое поле = оставить прежний; галочка «открытая сеть» = очистить.
+ * В URL пароль не попадает (пустое поле не передаётся как «смена»). */
+static void esc_html(const char *in, char *out, size_t cap)
+{
+    size_t o = 0;
+    for (size_t i = 0; in && in[i] && o + 7 < cap; i++) {
+        const char *r = NULL;
+        char c = in[i];
+        if (c == '&') r = "&amp;";
+        else if (c == '<') r = "&lt;";
+        else if (c == '>') r = "&gt;";
+        else if (c == '"') r = "&quot;";
+        if (r) {
+            size_t rl = strlen(r);
+            if (o + rl + 1 >= cap) break;
+            memcpy(out + o, r, rl);
+            o += rl;
+        } else {
+            out[o++] = c;
+        }
+    }
+    out[o] = '\0';
+}
+
+static esp_err_t page_wifi(httpd_req_t *req)
+{
+    httpd_resp_set_type(req, "text/html; charset=utf-8");
+
+    char q[600] = "";
+    bool have_args = false;
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK) {
+        for (char *p = q; *p; p++) {
+            if (*p == '+') *p = ' ';      /* form GET кодирует пробел плюсом */
+        }
+        have_args = true;
+    }
+
+    char ssid[64] = "", pass[65] = "";
+    bool open_net = false, apply = false;
+    if (have_args) {
+        char raw[160];
+        if (httpd_query_key_value(q, "ssid", raw, sizeof(raw)) == ESP_OK) {
+            url_decode(raw, ssid, sizeof(ssid));
+            apply = true;
+        }
+        if (httpd_query_key_value(q, "pass", raw, sizeof(raw)) == ESP_OK) {
+            url_decode(raw, pass, sizeof(pass));
+        }
+        if (httpd_query_key_value(q, "open", raw, sizeof(raw)) == ESP_OK) {
+            open_net = true;
+        }
+    }
+
+    char msg[200] = "";
+    if (apply) {
+        if (ssid[0] == '\0') {
+            strlcpy(msg, "SSID пуст — ничего не изменено", sizeof(msg));
+        } else if (s_hooks.set_wifi == NULL) {
+            strlcpy(msg, "Внутренняя ошибка: хук Wi-Fi не задан", sizeof(msg));
+        } else {
+            /* пустой пароль без галочки = сохранить прежний (из NVS) */
+            char keep[65] = "";
+            nvs_handle_t h;
+            if (nvs_open("dac", NVS_READONLY, &h) == ESP_OK) {
+                size_t len = sizeof(keep);
+                nvs_get_str(h, "wifi_pass", keep, &len);
+                nvs_close(h);
+            }
+            if (open_net) pass[0] = '\0';
+            else if (pass[0] == '\0') strlcpy(pass, keep, sizeof(pass));
+            s_hooks.set_wifi(ssid, pass);
+            snprintf(msg, sizeof(msg), "Сохранено: «%s». Подключаюсь...", ssid);
+        }
+    }
+
+    const char *cur = wifi_get_ssid();
+    bool conn = wifi_is_connected();
+
+    char esc_cur[132], esc_msg[260];
+    esc_html(cur ? cur : "", esc_cur, sizeof(esc_cur));
+    esc_html(msg, esc_msg, sizeof(esc_msg));
+
+    const char *st;
+    if (conn) st = "подключено к сети";
+    else if (cur && cur[0]) st = "сеть задана, подключение...";
+    else st = "не настроено";
+
+    char body[2200];
+    int w = 0;
+    w += snprintf(body + w, sizeof(body) - w,
+        "<!DOCTYPE html><html><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+        "<title>DAC — Wi-Fi</title></head>"
+        "<body style='font-family:sans-serif;background:#101418;color:#e8e8e8;"
+        "max-width:480px;margin:40px auto;padding:0 16px'>"
+        "<h2>Настройка Wi-Fi</h2>"
+        "<p>Статус: %s%s%s</p>", st, esc_cur[0] ? ": " : "", esc_cur);
+    if (msg[0]) {
+        w += snprintf(body + w, sizeof(body) - w,
+            "<p style='color:#ffd166'><b>%s</b></p>", esc_msg);
+    }
+    w += snprintf(body + w, sizeof(body) - w,
+        "<form method='get' action='/wifi'>"
+        "<p><label>SSID (имя сети)<br>"
+        "<input name='ssid' value='%s' maxlength='32' "
+        "style='width:100%%;padding:8px;box-sizing:border-box'></label></p>"
+        "<p><label>Пароль<br>"
+        "<input name='pass' type='password' maxlength='64' "
+        "style='width:100%%;padding:8px;box-sizing:border-box'></label></p>"
+        "<p><label><input type='checkbox' name='open' value='1'> "
+        "Открытая сеть (без пароля)</label></p>"
+        "<p><button style='padding:10px 24px'>Сохранить и подключить</button></p>"
+        "</form>"
+        "<p style='color:#889;font-size:0.9em'>Пустой пароль = оставить прежний. "
+        "Галочка «открытая сеть» удаляет сохранённый пароль.</p>"
+        "<p><a href='/' style='color:#66ccee'>К пульту управления</a></p>"
+        "</body></html>",
+        esc_cur);
+    httpd_resp_send(req, body, w);
+    return ESP_OK;
+}
+
 #include "web_root.h"
 
 static esp_err_t page_handler(httpd_req_t *req)
@@ -721,6 +848,7 @@ esp_err_t web_ctrl_start(const ui_hooks_t *hooks)
 
     httpd_uri_t uris[] = {
         { .uri = "/",             .method = HTTP_GET,     .handler = page_handler  },
+        { .uri = "/wifi",         .method = HTTP_GET,     .handler = page_wifi     },
         { .uri = "/api/status",   .method = HTTP_GET,     .handler = api_status    },
         { .uri = "/api/volume",   .method = HTTP_POST,    .handler = api_volume    },
         { .uri = "/api/mute",     .method = HTTP_POST,    .handler = api_mute      },
