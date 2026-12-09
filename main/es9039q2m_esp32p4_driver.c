@@ -212,9 +212,11 @@ typedef struct {
     uint8_t                 addr;     /* 0x48 */
     int                     gpio1_pin;/* пин ESP32 на GPIO1 платы; -1 = не подключён */
     bool                    mute_on;  /* текущее состояние программного mute */
+    bool                    ready;    /* true только после успешного es9039_init() */
 } es9039_ctx_t;
 
-static es9039_ctx_t s_es = { .addr = ES9039_I2C_ADDR_7BIT, .gpio1_pin = -1, .mute_on = false };
+static es9039_ctx_t s_es = { .addr = ES9039_I2C_ADDR_7BIT, .gpio1_pin = -1,
+                             .mute_on = false, .ready = false };
 
 /* ----------------------------- Низкий уровень ----------------------------- */
 
@@ -318,6 +320,7 @@ esp_err_t es9039_init(i2c_master_dev_handle_t i2c, int gpio1_pin)
     /* 13. Путь B: разрешить readback GPIO1/GPIO2 через I²C (Reg 45) */
     ESP_RETURN_ON_ERROR(es9039_write(R45_GPIO_READ, 0x03), TAG, "gpio readback");
 
+    s_es.ready = true;
     return ESP_OK;
 }
 
@@ -326,6 +329,7 @@ esp_err_t es9039_init(i2c_master_dev_handle_t i2c, int gpio1_pin)
 /* dB = отрицательное число (например -40.0), ограничение 0..-127.5 */
 esp_err_t es9039_set_volume_db(float db)
 {
+	if (!s_es.ready) return ESP_OK;
     if (db > 0.0f) db = 0.0f;
     if (db < -127.5f) db = -127.5f;
     uint8_t val = (uint8_t)(-db / 0.5f + 0.5f);   /* 0x00 = 0 дБ */
@@ -545,6 +549,10 @@ void app_main(void)
 esp_err_t es9039_diag_read(es9039_diag_t *d, uint32_t mclk_hz)
 {
     if (!d) return ESP_ERR_INVALID_ARG;
+    if (!s_es.ready) {
+		*d = (es9039_diag_t){0};   /* DAC не инициализирован — пустой снимок без обращений к шине */
+		return ESP_OK;
+	}
     uint8_t st_fs = 0, st = 0, st2 = 0, am = 0, up = 0, down = 0, stream = 0, chip = 0;
     ESP_RETURN_ON_ERROR(es9039_read(R239_AUTO_FS_READ, &st_fs), TAG, "diag fs");
     ESP_RETURN_ON_ERROR(es9039_read(R229_INT_STATES, &st), TAG, "diag st1");
