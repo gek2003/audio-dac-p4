@@ -41,6 +41,7 @@
 #include "web_ctrl.h"
 #include "dlna_renderer.h"
 #include "usb_msc.h"
+#include "uac_dev.h"
 #include "playlist.h"
 #include "ui.h"
 #include "dsd_native.h"
@@ -48,6 +49,7 @@
 #include "ota_upd.h"
 #include "lvgl.h"
 
+static void ui_h_set_source_url(const char *url);
 static const char *TAG = "main";
 
 /* Пины I²C борта Waveshare ESP32-P4-WIFI6: SDA=GPIO7, SCL=GPIO8.
@@ -297,8 +299,6 @@ esp_err_t audio_user_set_mute(bool on)
     hook_unlock();
     return ESP_OK;
 }
-
-static void ui_h_set_source_url(const char *url);
 
 esp_err_t audio_user_set_source_url(const char *url)
 {
@@ -603,6 +603,8 @@ static void init_nvs(void)
     }
 }
 
+
+
 void app_main(void)
 {
     init_nvs();
@@ -676,6 +678,7 @@ if (dac_err != ESP_OK) {
     /* SD-карта — источник по умолчанию: если готова и на ней есть аудиофайл,
      * играем его; иначе — сохранённый/дефолтный HTTP-URL. */
     persist_load_str(SRC_URL_NVS_KEY, s_url, sizeof(s_url));
+    ESP_ERROR_CHECK_WITHOUT_ABORT(uac_dev_init());
     if (usb_msc_owner() == USB_MSC_OWNER_APP) {
         char first_file[512];
         if (sd_card_find_first_audio("/sdcard", first_file, sizeof(first_file))) {

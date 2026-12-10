@@ -626,3 +626,26 @@ tools/test_dlna.py (шаги 1–8). Правки к плану по итога�
   миграцию на LVGL 9 (0.1–0.2) — это важно учитывать при ревью.
 - Все критические баги закрыты, но остаются риски, связанные с работой на реальном железе и реальными данными; после миграции добавился риск регрессии UI на новой версии LVGL.
 - План ревью составлен так, чтобы минимизировать риски перед релизом — сначала проверить самые критичные пункты, затем перейти к менее важным.
+
+
+## Аудит каркаса UAC2 — v3 (P2-7)
+
+- **bmControls 0x07/0x0F — верны** (снята гипотеза дефекта): в UAC2 каждая пара битов —
+  00 «нет», 01 read-only, 11 read/write, 10 запрещено. Clock Source 0x07 = «Clock
+  Frequency — read/write, Clock Validity — read-only»; FU 0x0F = Mute+Volume
+  host-programmable. Зафиксировано, чтобы не всплыло на ревью.
+- **VID исправлен**: 0xC930 → 0x303A (Espressif), байты LE 0x3A,0x30; PID заполнить
+  фактическим при bring-up. Правка и в каркасе, и в docs/USB_Audio_Class_2.pdf.
+- **Фиктивный API v1 удалён**: применяемая схема — `es9039_switch_frequency(cb, (void*)(uintptr_t)fs, 500, fs)`
+  с колбэком `i2s_out_apply_fs(fs)` (как `apply_rate_with_dac()` в decoder.c:
+  mute → пересборка I2S → FIR/SRC lock → unmute).
+- **SET_CUR не блокирует контекст control transfer**: частота валидируется и
+  откладывается (`s_pending_fs`), применяет `uac2_service()` из аудио-задачи.
+- **FU-обработчики добавлены**: GET/SET CUR + GET RANGE для Mute и Volume
+  (1/256 дБ: MIN −32640, MAX 0, RES 128 = шаг 0,5 дБ ES9039).
+- **`uac2_set_itf_cb`** — канон TinyUSB (rhport, p_request), alt из wValue;
+  единственная версия-зависимая точка — сверить с аудиодрайвером esp_tinyusb ^3.0.
+- **Этап 1 (план)**: компонент espressif/usb_device_uac v1.3.2, композит MSC+UAC2
+  (`CONFIG_USB_DEVICE_UAC_AS_PART=y`, `skip_tinyusb_init=true`, дескрипторы по
+  рецепту issue #505); известный риск — Windows «out of range» (отдельная отладка).
+- Статус P2-7: каркас v3 готов к этапу 2; этап 1 — до bring-up P2-8 (пауза).
