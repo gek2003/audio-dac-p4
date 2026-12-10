@@ -344,6 +344,6 @@ direct_dependencies:
 - espressif/usb_host_msc
 - idf
 - waveshare/esp_lcd_hx8394
-manifest_hash: 730c3fb2ffe23cb24ab4e3eec01acbe1c422e86a2b1e6c6ca1ac408c6ab541cc
+manifest_hash: 9e85574a7dc3ba7f19215d382eb81226c9ef06dae8d2a2cc5395b847514c4e8c
 target: esp32p4
 version: 3.0.0
