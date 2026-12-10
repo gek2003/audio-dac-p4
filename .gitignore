@@ -19,3 +19,5 @@ ble_test_venv/
 sdkconfig
 sdkconfig.old
 *.log
+components/*/.component_hash
+components/*/CHECKSUMS.json

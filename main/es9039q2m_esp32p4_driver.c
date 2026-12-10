@@ -215,6 +215,10 @@ typedef struct {
     bool                    ready;    /* true только после успешного es9039_init() */
 } es9039_ctx_t;
 
+/* DAC не инициализирован (не найден/не подключён): публичные вызовы тихо
+ * возвращают ошибку, не спамя логом. Состояние видно во вкладке «Диагностика». */
+#define ES9039_GUARD() do { if (!s_es.ready) return ESP_ERR_INVALID_STATE; } while (0)
+
 static es9039_ctx_t s_es = { .addr = ES9039_I2C_ADDR_7BIT, .gpio1_pin = -1,
                              .mute_on = false, .ready = false };
 
@@ -236,8 +240,8 @@ static esp_err_t es9039_read(uint8_t reg, uint8_t *val)
 /* ---- Публичные обёртки для FIR-модуля (es9039_fir.c) --------------------
  * es9039_fir.c адресует чип через эти имена (макросы в es9039_fir.h);
  * его слабые заглушки замещаются этими сильными символами при линковке. */
-esp_err_t es9039_write_reg(uint8_t reg, uint8_t val) { return es9039_write(reg, val); }
-esp_err_t es9039_read_reg(uint8_t reg, uint8_t *val)  { return es9039_read(reg, val); }
+esp_err_t es9039_write_reg(uint8_t reg, uint8_t val) { ES9039_GUARD(); return es9039_write(reg, val); }
+esp_err_t es9039_read_reg(uint8_t reg, uint8_t *val)  { ES9039_GUARD(); return es9039_read(reg, val); }
 
 /* Полезная утилита при первом запуске: перебрать адреса 0x40..0x4F и убедиться,
  * что плата действительно перепаяна в SW-режим.
@@ -329,7 +333,7 @@ esp_err_t es9039_init(i2c_master_dev_handle_t i2c, int gpio1_pin)
 /* dB = отрицательное число (например -40.0), ограничение 0..-127.5 */
 esp_err_t es9039_set_volume_db(float db)
 {
-	if (!s_es.ready) return ESP_OK;
+    if (!s_es.ready) return ESP_OK;          /* тихо: слайдер не должен сыпать ошибками */
     if (db > 0.0f) db = 0.0f;
     if (db < -127.5f) db = -127.5f;
     uint8_t val = (uint8_t)(-db / 0.5f + 0.5f);   /* 0x00 = 0 дБ */
@@ -342,6 +346,7 @@ esp_err_t es9039_set_volume_db(float db)
 
 esp_err_t es9039_set_filter(es9039_fir_t f)
 {
+    ES9039_GUARD();
     return es9039_write(R88_FILTER_SHAPE, (uint8_t)(f & 0x07));
 }
 
@@ -349,6 +354,7 @@ esp_err_t es9039_set_filter(es9039_fir_t f)
 
 esp_err_t es9039_mute(bool on)
 {
+    ES9039_GUARD();
     s_es.mute_on = on;
     return es9039_write(R86_DAC_MUTE, on ? 0x03 : 0x00);
 }
@@ -364,6 +370,7 @@ esp_err_t es9039_mute(bool on)
  * DSD-линии на DATA1/DATA2, стр. 78, Note). */
 esp_err_t es9039_set_input(es9039_input_t in)
 {
+    ES9039_GUARD();
     uint8_t r1, r57;
     switch (in) {
         case ES9039_INPUT_PCM: r1 = 0x80; r57 = 0x41; break;
@@ -399,6 +406,7 @@ bool es9039_automute_status_pin(void)
  * Включён в es9039_init() записью Reg45 = 0x03. */
 esp_err_t es9039_automute_status_i2c(bool *muted_ch1, bool *muted_ch2)
 {
+    ES9039_GUARD();
     uint8_t v = 0;
     ESP_RETURN_ON_ERROR(es9039_read(R240_GPIO_READBACK, &v), TAG, "gpio rb");
     if (muted_ch1) *muted_ch1 = (v & 0x01) != 0;
@@ -410,6 +418,7 @@ esp_err_t es9039_automute_status_i2c(bool *muted_ch1, bool *muted_ch2)
  * NB: в карте v0.2.3 Reg 249 (0xF9) — RESERVED, readback именно здесь. */
 esp_err_t es9039_src_locked(bool *locked)
 {
+    ES9039_GUARD();
     uint8_t v = 0;
     ESP_RETURN_ON_ERROR(es9039_read(R239_AUTO_FS_READ, &v), TAG, "auto fs read");
     *locked = (v & 0x80) != 0;
@@ -432,6 +441,7 @@ esp_err_t es9039_src_locked(bool *locked)
 esp_err_t es9039_switch_frequency(void (*apply_cb)(void *), void *arg,
                                   uint32_t lock_timeout_ms, uint32_t fs_hz)
 {
+    ES9039_GUARD();
     if (!apply_cb) return ESP_ERR_INVALID_ARG;
     es9039_mute(true);
     vTaskDelay(pdMS_TO_TICKS(5));
@@ -550,9 +560,9 @@ esp_err_t es9039_diag_read(es9039_diag_t *d, uint32_t mclk_hz)
 {
     if (!d) return ESP_ERR_INVALID_ARG;
     if (!s_es.ready) {
-		*d = (es9039_diag_t){0};   /* DAC не инициализирован — пустой снимок без обращений к шине */
-		return ESP_OK;
-	}
+        *d = (es9039_diag_t){0};   /* DAC не инициализирован — пустой снимок без обращений к шине */
+        return ESP_OK;
+    }
     uint8_t st_fs = 0, st = 0, st2 = 0, am = 0, up = 0, down = 0, stream = 0, chip = 0;
     ESP_RETURN_ON_ERROR(es9039_read(R239_AUTO_FS_READ, &st_fs), TAG, "diag fs");
     ESP_RETURN_ON_ERROR(es9039_read(R229_INT_STATES, &st), TAG, "diag st1");
@@ -609,6 +619,7 @@ esp_err_t es9039_diag_read(es9039_diag_t *d, uint32_t mclk_hz)
  * преследует BCK/LRCK, поэтому окно влияет на джиттероустойчивость тракта. */
 esp_err_t es9039_set_dpll_bw(uint8_t bw)
 {
+    ES9039_GUARD();
     if (bw < 1 || bw > 15) return ESP_ERR_INVALID_ARG;
     return es9039_write(R29_DPLL_BW, (uint8_t)(bw << 4));
 }
@@ -618,6 +629,7 @@ esp_err_t es9039_set_dpll_bw(uint8_t bw)
  * Reg 21: [7:6]=INPUT_SELECT_OVERRIDE [5]=TDM_VALID_EDGE (маска 0xE0) */
 esp_err_t es9039_clear_interrupts(void)
 {
+    ES9039_GUARD();
     ESP_RETURN_ON_ERROR(es9039_write(R020_INTERRUPT_CLEAR, 0xFF), TAG, "int clr hi");
     ESP_RETURN_ON_ERROR(es9039_write(R021_INTERRUPT_CLEAR2, 0xE0), TAG, "int clr2 hi");
     ESP_RETURN_ON_ERROR(es9039_write(R020_INTERRUPT_CLEAR, 0x00), TAG, "int clr lo");
@@ -638,6 +650,7 @@ esp_err_t es9039_clear_interrupts(void)
  * Порядок байтов: младший байт в первом регистре (Reg 91 = CH1[7:0]). */
 esp_err_t es9039_set_thd_comp(uint8_t ch, int16_t c2, int16_t c3)
 {
+    ES9039_GUARD();
     if (ch != 1 && ch != 2) return ESP_ERR_INVALID_ARG;
     uint8_t c2_lo = (uint8_t)((uint16_t)c2 & 0xFF);
     uint8_t c2_hi = (uint8_t)(((uint16_t)c2) >> 8);
@@ -658,6 +671,7 @@ esp_err_t es9039_set_thd_comp(uint8_t ch, int16_t c2, int16_t c3)
 /* Сброс компенсации: коэффициенты 0 = коррекция выключена (дефолт чипа) */
 esp_err_t es9039_thd_comp_clear(void)
 {
+    ES9039_GUARD();
     return es9039_set_thd_comp(1, 0, 0) == ESP_OK ? es9039_set_thd_comp(2, 0, 0) : ESP_FAIL;
 }
 
