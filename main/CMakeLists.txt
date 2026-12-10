@@ -29,7 +29,7 @@ if(CONFIG_PHONO_DSP_TEST)
 endif()
 
 idf_component_register(
-    SRCS
+    SRCS uac_dev.c
         "es9039q2m_esp32p4_driver.c"
         "es9039_fir.c"
         "es9039_fir_coeff.c"
@@ -66,12 +66,12 @@ idf_component_register(
         "ui_font_ru_16.c"
         "ui_font_ru_28.c"
         "ui_font_ru_40.c"
-    INCLUDE_DIRS
+    INCLUDE_DIRS "tusb"
         "\${CMAKE_SOURCE_DIR}/managed_components/lvgl__lvgl/include"
         "\${CMAKE_SOURCE_DIR}/managed_components/lvgl__lvgl/src/misc"
         "."
-    REQUIRES
-        REQUIRES lvgl  # <--- Имя должно совпадать с именем компонента (lvgl), а не с полным путем
+    REQUIRES lvgl  # <--- Имя должно совпадать с именем компонента (lvgl), а не с полным путем
+        usb_device_uac
         # --- штатные компоненты IDF (короткие имена) ---
         esp_driver_i2c              # driver/i2c_master.h
         esp_driver_i2s              # driver/i2s_std.h
@@ -105,3 +105,27 @@ idf_component_register(
         espressif__usb_host_msc     # флешка как источник (usb_flash.c)
         espressif__usb              # usb_host стек (OTG FS)
 )
+
+# P2-7 stage 1 (R1): our tusb_config.h / usb_descriptors.c must be picked up BEFORE
+# the esp_tinyusb component own files (see docs/USB_STAGE1_integration.md)
+# Note: the component library target is __idf_espressif__tinyusb, so a bare
+# if(TARGET espressif__tinyusb) is always false — resolve via COMPONENT_LIB.
+idf_component_get_property(tusb_lib espressif__tinyusb COMPONENT_LIB)
+target_include_directories(${tusb_lib} BEFORE PUBLIC ${CMAKE_CURRENT_LIST_DIR}/tusb)
+target_sources(${tusb_lib} PRIVATE ${CMAKE_CURRENT_LIST_DIR}/tusb/usb_descriptors.c)
+
+# P2-7 (R2): tusb_config.h включает tusb_config_uac.h из компонента
+# espressif__usb_device_uac (каталог tusb_uac/, не входящий в публичные
+# include) — добавляем его в цель tinyusb напрямую.
+idf_component_get_property(uac_dir espressif__usb_device_uac COMPONENT_DIR)
+target_include_directories(${tusb_lib} BEFORE PUBLIC ${uac_dir}/tusb_uac)
+
+# P2-7 (R3): include_next из нашего оверлея ищет штатный tusb_config.h
+# esp_tinyusb (include/) — добавляем его каталог ПОСЛЕ оверлея (без BEFORE).
+idf_component_get_property(esp_tusb_dir espressif__esp_tinyusb COMPONENT_DIR)
+target_include_directories(${tusb_lib} PUBLIC ${esp_tusb_dir}/include)
+
+# P2-7 (R4): файлы main (usb_msc.c и др.) через tinyusb_msc.h -> tinyusb.h
+# тянут наш tusb_config.h, а тот — tusb_config_uac.h из каталога компонента.
+idf_component_get_property(uac_dir espressif__usb_device_uac COMPONENT_DIR)
+target_include_directories(${COMPONENT_LIB} PUBLIC ${uac_dir}/tusb_uac)

@@ -1,4 +1,6 @@
 #include "tusb.h"
+#include "es9039q2m_esp32p4_driver.h"   /* реальный API DAC */
+#include "audio_pipeline.h"          /* i2s_out_apply_fs */
 
 /* =============================================================================
  * uac2_descriptors.c — каркас UAC2 (фаза 2, этап 2) для ESP32-P4
@@ -50,7 +52,7 @@ const uint8_t uac2_dev_desc[18] = {
     0x12, 0x01, 0x00, 0x02,             /* bcdUSB 2.00 */
     0xEF, 0x02, 0x01,                   /* Misc/IAD, bMaxPacketSize0 ниже */
     64, 0x00,                           /* bMaxPacketSize0 */
-    0x30, 0xC9,                         /* idVendor: Espressif (ЗАПОЛНИТЬ, если свой) */
+            0x3A, 0x30,                         /* idVendor: Espressif Systems, 0x303A */
     0x01, 0x00,                         /* idProduct: ЗАПОЛНИТЬ фактическим */
     0x00, 0x01,                         /* bcdDevice 1.00 */
     0x01, 0x02, 0x03,                   /* iManufacturer/iProduct/iSerial */
@@ -162,14 +164,85 @@ void uac2_build_clock_ranges(void)
 }
 
 void uac2_apply_frequency(uint32_t fs);   /* forward: определён ниже */
+void uac2_service(void);                  /* применить отложенную частоту из рабочего контекста */
 
 static volatile uint32_t s_current_fs = 48000;
+static volatile uint32_t s_pending_fs;              /* частота, ожидающая применения */
+static volatile bool     s_fs_pending;
+
+/* --- Feature Unit: Mute + Volume ---
+ * Единицы громкости UAC2: знаковые 16 бит в 1/256 дБ.
+ * Шаг ES9039 = 0,5 дБ => RES 128 единиц; диапазон -127,5..0 дБ
+ * => MIN -32640, MAX 0. Гонка с mute-политикой декодера — под
+ * мьютекс хуков (P2-2). */
+#define UAC2_VOL_MIN (-32640)
+#define UAC2_VOL_MAX (0)
+#define UAC2_VOL_RES (128)
+
+static bool    s_muted;
+static int16_t s_volume = 0;                        /* 0 = 0 дБ */
+
+static bool uac2_fu_req(uint8_t rhport, tusb_control_request_t const *req, uint8_t *buf)
+{
+    uint8_t cs = (uint8_t)(req->wValue & 0xFF);     /* control selector */
+    switch (cs) {
+    case AUDIO_FU_CTRL_MUTE:
+        if (req->bRequest == AUDIO_CS_REQ_CUR) {
+            buf[0] = s_muted ? 1 : 0;
+            return tud_control_xfer(rhport, req, buf, 1);
+        }
+        if (req->bRequest == AUDIO_CS_REQ_RANGE) {
+            buf[0] = 0; buf[1] = 0;                 /* wNumSubRanges = 1 */
+            buf[2] = 0; buf[3] = 0;                 /* MIN = 0 */
+            buf[4] = 1; buf[5] = 0;                 /* MAX = 1 */
+            buf[6] = 0; buf[7] = 0;                 /* RES = 0 */
+            return tud_control_xfer(rhport, req, buf, 8);
+        }
+        return false;
+    case AUDIO_FU_CTRL_VOLUME:
+        if (req->bRequest == AUDIO_CS_REQ_CUR) {
+            memcpy(buf, &s_volume, 2);
+            return tud_control_xfer(rhport, req, buf, 2);
+        }
+        if (req->bRequest == AUDIO_CS_REQ_RANGE) {
+            int16_t mn = UAC2_VOL_MIN, mx = UAC2_VOL_MAX, rs = UAC2_VOL_RES;
+            buf[0] = 0; buf[1] = 0;                 /* wNumSubRanges = 1 */
+            memcpy(buf + 2, &mn, 2);
+            memcpy(buf + 4, &mx, 2);
+            memcpy(buf + 6, &rs, 2);
+            return tud_control_xfer(rhport, req, buf, 8);
+        }
+        return false;
+    }
+    return false;
+}
+
+static bool uac2_fu_set(tusb_control_request_t const *req, uint8_t const *buf)
+{
+    uint8_t cs = (uint8_t)(req->wValue & 0xFF);
+    switch (cs) {
+    case AUDIO_FU_CTRL_MUTE:
+        s_muted = (buf[0] != 0);
+        (void)es9039_mute(s_muted);
+        return true;
+    case AUDIO_FU_CTRL_VOLUME: {
+        int16_t v;
+        memcpy(&v, buf, 2);
+        if (v < UAC2_VOL_MIN || v > UAC2_VOL_MAX) return false;
+        s_volume = v;
+        (void)es9039_set_volume_db((float)v / 256.0f);
+        return true;
+    }
+    }
+    return false;
+}
 
 /* GET/SET запросы к Clock Source. Подключается как
  * tud_audio_get_req_entity_cb / tud_audio_set_req_entity_cb (класс driver). */
 bool uac2_entity_req(uint8_t rhport, tusb_control_request_t const *req, uint8_t *buf)
 {
-    if (req->bEntityID != UAC2_CLK) return false;   /* дальше — FU volume/mute */
+    if (req->bEntityID == UAC2_FU) return uac2_fu_req(rhport, req, buf);
+    if (req->bEntityID != UAC2_CLK) return false;
 
     switch (req->bRequest) {
     case AUDIO_CS_REQ_CUR:                          /* GET_CUR: текущая частота, 4 байта LE */
@@ -185,6 +258,7 @@ bool uac2_entity_req(uint8_t rhport, tusb_control_request_t const *req, uint8_t 
 bool uac2_entity_set(uint8_t rhport, tusb_control_request_t const *req,
                      uint8_t const *buf)
 {
+    if (req->bEntityID == UAC2_FU) return uac2_fu_set(req, buf);
     if (req->bEntityID != UAC2_CLK) return false;
     if (req->bRequest != AUDIO_CS_REQ_CUR) return false;
 
@@ -192,35 +266,29 @@ bool uac2_entity_set(uint8_t rhport, tusb_control_request_t const *req,
     memcpy(&fs, buf, 4);
     if (!rate_known(fs)) return false;              /* хосту SET Interface не последует */
 
-    uac2_apply_frequency(fs);                       /* синхронно, без vTaskDelay > 10 мс */
+    /* Контекст control transfer блокировать нельзя: I2C + SRC lock до ~500 мс.
+     * Запоминаем; применит uac2_service() из рабочего контекста. */
+    s_pending_fs = fs;
+    s_fs_pending = true;
     return true;
 }
 
-/* --- Колбэк переключения частоты --- */
-/* Вызывается из контекста control transfer: быстрое, синхронное,
- * без vTaskDelay > 10 мс. */
+/* --- Применение частоты: только из рабочего контекста (uac2_service),
+ * НЕ из control transfer. Схема apply_rate_with_dac() из decoder.c:
+ * mute -> пересборка I2S (колбэк) -> FIR/SRC lock -> unmute — всё делает
+ * es9039_switch_frequency(). */
+static void uac2_rate_cb(void *arg)
+{
+    uint32_t fs = (uint32_t)(uintptr_t)arg;
+    i2s_out_apply_fs(fs);
+}
+
 void uac2_apply_frequency(uint32_t fs)
 {
-    bool fam_441 = 0;
-    for (size_t i = 0; i < sizeof(rates_441)/sizeof(rates_441[0]); i++)
-        fam_441 |= (rates_441[i] == fs);
+    (void)es9039_switch_frequency(uac2_rate_cb, (void *)(uintptr_t)fs, 500, fs);
+    s_current_fs = fs;
 
-    /* 1. Мьют DAC по I2C — щелчок исключён */
-    arvin_set_mute(true);                           /* TODO: ваш_проект */
-
-    /* 2. Переключение кварца: GPIO на мультиплексор осцилляторов */
-    clk_sel_select(fam_441 ? OSC_22_5792 : OSC_24_576);  /* TODO: ваш_проект */
-    vTaskDelay(pdMS_TO_TICKS(2));                   /* стабилизация генератора */
-
-    /* 3. Перестройка I2S: sample_rate и mclk_multiple под 512fs.
-     * В slave-режиме P4 ограничение bclk_div >= 8: для 384k/32
-     * BCLK = 24,576 МГц — впритык; закладывайте разбиение в конфиг каналов */
-    i2s_reconfigure(fs, I2S_MCLK_MULTIPLE_512);     /* TODO: ваш_проект */
-
-    /* 4. Сброс FIFO конвейера: старые сэмплы другой частоты недопустимы */
-    pipeline_flush();                               /* TODO: ваш_проект */
-
-    /* 5. Feedback: fs * 2^13 / 8000 (high speed, K = 13).
+    /* Feedback: fs * 2^13 / 8000 (high speed, K = 13).
      * Опорные значения: 48k -> 49152 (0xC000), 44.1k -> 45158,
      * 192k -> 196608, 384k -> 393216.
      * Путь B (I2S slave от внешнего кварца): не вычислять из номинала, а
@@ -229,25 +297,36 @@ void uac2_apply_frequency(uint32_t fs)
      * компенсируется. */
     uint32_t fb = (uint32_t)(((uint64_t)fs * 8192ULL + 4000) / 8000);
     tud_audio_fb_set(fb);
+}
 
-    s_current_fs = fs;
-    arvin_set_mute(false);                          /* TODO: ваш_проект */
+/* Рабочий контекст: применяет отложенную частоту. Вызывать из аудио-задачи. */
+void uac2_service(void)
+{
+    if (s_fs_pending) {
+        s_fs_pending = false;
+        uac2_apply_frequency(s_pending_fs);
+    }
 }
 
 /* SET_INTERFACE на AS-интерфейсе: сверяем alt с активной частотой.
  * Хосты с разным порядком (Windows: SET_CUR до SET_INTERFACE; macOS: наоборот)
- * — здесь ловим случай, когда хост выставил alt раньше, чем прислал частоту. */
-bool uac2_set_itf_cb(uint8_t rhport, tusb_control_request_t const *req,
-                     uint16_t alt)
+ * — здесь ловим случай, когда хост выставил alt раньше, чем прислал частоту.
+ * Канон TinyUSB: tud_audio_set_itf_cb(rhport, p_request), alt — в wValue
+ * (SET_INTERFACE: wValue = альтернативная настройка). ЕДИНСТВЕННАЯ
+ * версия-зависимая точка: сверить с аудиодрайвером esp_tinyusb при сборке. */
+bool uac2_set_itf_cb(uint8_t rhport, tusb_control_request_t const *p_request)
 {
-    (void)rhport; (void)req;
+    (void)rhport;
+    uint16_t alt = p_request->wValue;
     if (alt == 0) return true;                      /* нулевая полоса — поток закрыт */
     bool fam_441 = 0;
     for (size_t i = 0; i < sizeof(rates_441)/sizeof(rates_441[0]); i++)
         fam_441 |= (rates_441[i] == s_current_fs);
     /* alt1 — семейство 44,1; alt2 — семейство 48. При расхождении —
-     * повторно применяем текущую частоту (идемпотентно). */
-    if ((alt == 1) != fam_441)
-        uac2_apply_frequency(s_current_fs);
+     * откладываем повторное применение текущей частоты (идемпотентно). */
+    if ((alt == 1) != fam_441) {
+        s_pending_fs = s_current_fs;
+        s_fs_pending = true;
+    }
     return true;
 }
