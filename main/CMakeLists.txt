@@ -30,6 +30,7 @@ endif()
 
 idf_component_register(
     SRCS uac_dev.c
+        "codec_manager.c"
         "es9039q2m_esp32p4_driver.c"
         "es9039_fir.c"
         "es9039_fir_coeff.c"

@@ -36,6 +36,7 @@
 
 #include "audio_pipeline.h"
 #include "es9039q2m_esp32p4_driver.h"
+#include "codec_manager.h"
 #include "es9039_fir.h"
 #include "sd_card.h"
 #include "web_ctrl.h"
@@ -622,9 +623,8 @@ void app_main(void)
     i2c_master_bus_handle_t bus;
     ESP_ERROR_CHECK(i2c_new_master_bus(&bus_cfg, &bus));
 
-    /* Опционально, но полезно при первом запуске: 0x48 должен отвечать.
-     * Если нет — плата не перепаяна в SW-режим или пины не те. */
-    (void)es9039_scan_bus(bus);
+    /* --- Опрос аудио-слотов: ES9039Q2M (0x48, музыка), ES8311 (0x40, ИИ) --- */
+    codec_manager_init(bus);
 
     i2c_device_config_t dev_cfg = {
         .dev_addr_length = I2C_ADDR_BIT_LEN_7,
@@ -633,14 +633,18 @@ void app_main(void)
     };
     ESP_ERROR_CHECK(i2c_master_bus_add_device(bus, &dev_cfg, &s_dac_dev));
 
-    /* --- I²S-мастер (до или после es9039_init — не критично; главное до decoder_start) --- */
+    /* --- I²S-мастер (до decoder_start) --- */
     ESP_ERROR_CHECK(i2s_out_init());
 
     /* --- ЦАП: GPIO1 платы — automute, Reg1=0x80 ASYNC slave --- */
-    esp_err_t dac_err = es9039_init(s_dac_dev, MAIN_DAC_GPIO1_PIN);
-if (dac_err != ESP_OK) {
-    ESP_LOGW("main", "DAC init: %s — продолжаем без DAC", esp_err_to_name(dac_err));
-}
+    esp_err_t dac_err = ESP_ERR_NOT_FOUND;
+    if (codec_find(CODEC_ROLE_MUSIC)) {
+        dac_err = es9039_init(s_dac_dev, MAIN_DAC_GPIO1_PIN);
+    }
+    if (dac_err != ESP_OK) {
+        ESP_LOGW("main", "ES9039Q2M: %s — Hi-Fi тракт недоступен (внешний DAC не подключён)",
+                 esp_err_to_name(dac_err));
+    }
 
     /* --- Wi-Fi через сопроцессор ESP32-C6 ---
      * Креды из NVS (введены в UI и сохранены) применяются до старта стека. */
