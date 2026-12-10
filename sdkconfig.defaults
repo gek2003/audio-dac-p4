@@ -54,4 +54,8 @@ CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 # P4d/P2-13: bench-тесты фоно-DSP в прошивке (минус ~7 КБ, если выключить)
 CONFIG_PHONO_DSP_TEST=y
 
-CONFIG_APP_VERSION="v3.11-p4e"
+# P2-7 stage 1: UAC2 composite (R3: verify option names against usb_device_uac 1.3.2 Kconfig)
+# USB Device UAC (espressif/usb_device_uac 1.3.2)
+CONFIG_UAC_SPEAKER_CHANNEL_NUM=2
+CONFIG_UAC_SAMPLE_RATE=48000
+CONFIG_UAC_BIT_RESOLUTION_24_IN_32=y
