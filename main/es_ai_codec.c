@@ -1,9 +1,9 @@
 /*
  *  es_ai_codec.c — ИИ-тракт на I2S1: ES8311 (DAC) + ES7210 (ADC).
- *  Этап 1: DAC-тракт ES8311 — init по I2C, I2S1 TX master,
- *  проверочный тон 440 Гц, 48 кГц, stereo 32-bit, 5 секунд.
- *  MCLK 12,288 МГц (256*FS) от P4 на GPIO13 — для ES8311 и ES7210 (общая шина).
- *  Захват ES7210 (RX, GPIO11) — этап 2.
+ *  Этап 2: дуплексная пара TX+RX на одном контроллере (общие BCLK/WS/MCLK),
+ *  тест: тон 440 Гц 5 с (TX) + захват микрофона 15 с с RMS в лог (RX).
+ *  Пины: MCLK=GPIO13, SCLK=GPIO12, LRCK=GPIO10,
+ *  DSDIN (в ES8311)=GPIO9, SDOUT (из ES7210)=GPIO11.
  */
 #include "es_ai_codec.h"
 
@@ -15,6 +15,7 @@
 #include "freertos/task.h"
 #include "driver/i2s_std.h"
 #include "es8311.h"
+#include "es7210.h"
 
 static const char *TAG = "es_ai";
 
@@ -22,24 +23,31 @@ static const char *TAG = "es_ai";
 #define ES_AI_SCLK_PIN  GPIO_NUM_12
 #define ES_AI_LRCK_PIN  GPIO_NUM_10
 #define ES_AI_TX_PIN    GPIO_NUM_9    /* -> ES8311 DSDIN */
+#define ES_AI_RX_PIN    GPIO_NUM_11   /* <- ES7210 SDOUT */
 #define ES_AI_FS        48000
-#define ES_AI_MCLK_HZ   (256u * ES_AI_FS)   /* 12.288 МГц — есть в coeff-таблице es8311 */
+#define ES_AI_MCLK_HZ   (256u * ES_AI_FS)   /* 12.288 МГц */
 
-#define ES_AI_BOOT_TEST 1            /* 0 — отключить проверочный тон при старте */
-#define ES_AI_TEST_TONE_MS  5000
-#define ES_AI_TEST_TONE_HZ  440
-#define ES_AI_TEST_VOLUME   60       /* 0..100 */
+#define ES_AI_BOOT_TEST       1      /* 0 — отключить оба теста при старте */
+#define ES_AI_TEST_TONE_MS    5000
+#define ES_AI_TEST_TONE_HZ    440
+#define ES_AI_TEST_VOLUME     60     /* 0..100 */
+#define ES_AI_MIC_TEST_MS     15000  /* длительность захвата */
+#define ES_AI_MIC_LOG_MS      500    /* интервал лога RMS */
+#define ES_AI_MIC_GAIN        ES7210_MIC_GAIN_30DB
+#define ES_AI_MIC_BIAS        ES7210_MIC_BIAS_2V87
 
 typedef struct {
     i2s_chan_handle_t tx;
-    es8311_handle_t dev;
+    i2s_chan_handle_t rx;
+    es8311_handle_t   dev;    /* ES8311 */
+    es7210_dev_handle_t adc;  /* ES7210 */
     uint8_t addr;
     bool i2s_ok;
 } es_ai_ctx_t;
 
 static es_ai_ctx_t s_ai = {0};
 
-/* Тон 440 Гц 5 с, потом тишина (auto_clear) и mute. */
+/* --- Тест TX: тон 440 Гц 5 с, потом тишина (auto_clear) и mute --- */
 static void tone_task(void *arg)
 {
     enum { FRAMES = 256 };
@@ -61,64 +69,147 @@ static void tone_task(void *arg)
     vTaskDelete(NULL);
 }
 
+/* --- Тест RX: 15 с захвата, RMS по каналам каждые 500 мс --- */
+static void mic_task(void *arg)
+{
+    enum { FRAMES = 512 };
+    static int32_t buf[2 * FRAMES];
+    const double k = 1.0 / 2147483648.0;
+    TickType_t t0 = xTaskGetTickCount();
+    double acc_l = 0.0, acc_r = 0.0;
+    size_t nacc = 0;
+
+    while ((xTaskGetTickCount() - t0) < pdMS_TO_TICKS(ES_AI_MIC_TEST_MS)) {
+        size_t nread = 0;
+        if (i2s_channel_read(s_ai.rx, buf, sizeof(buf), &nread, 200) != ESP_OK || nread == 0) {
+            vTaskDelay(pdMS_TO_TICKS(10));
+            continue;
+        }
+        size_t frames = nread / (2 * sizeof(int32_t));
+        for (size_t i = 0; i < frames; i++) {
+            double l = (double)buf[2 * i]     * k;
+            double r = (double)buf[2 * i + 1] * k;
+            acc_l += l * l; acc_r += r * r;
+        }
+        nacc += frames;
+        if (nacc >= (size_t)(ES_AI_FS * ES_AI_MIC_LOG_MS / 1000)) {
+            double rl = sqrt(acc_l / nacc), rr = sqrt(acc_r / nacc);
+            ESP_LOGI(TAG, "MIC RMS: L=%.4f (%+.1f dBFS)  R=%.4f (%+.1f dBFS)",
+                     rl, 20.0 * log10(rl + 1e-9),
+                     rr, 20.0 * log10(rr + 1e-9));
+            acc_l = acc_r = 0.0; nacc = 0;
+        }
+    }
+    ESP_LOGI(TAG, "Захват ES7210: тестовый прогон завершён, RX остаётся активен");
+    vTaskDelete(NULL);
+}
+
 esp_err_t es_ai_codec_init(i2c_master_bus_handle_t bus)
 {
     if (!bus) return ESP_ERR_INVALID_ARG;
 
-    /* --- ES8311: адрес по пину CE (R69) — 0x18 или 0x19 --- */
-    s_ai.addr = (i2c_master_probe(bus, 0x18, 50) == ESP_OK) ? 0x18 :
-                (i2c_master_probe(bus, 0x19, 50) == ESP_OK) ? 0x19 : 0;
-    if (s_ai.addr == 0) {
-        ESP_LOGW(TAG, "ES8311 не отвечает ни на 0x18, ни на 0x19 — ИИ-тракт отключён");
+    /* --- Слоты на шине I2C: ES8311 (0x18/0x19), ES7210 (0x40) --- */
+    bool has_dac = (i2c_master_probe(bus, 0x18, 50) == ESP_OK) ||
+                   (i2c_master_probe(bus, 0x19, 50) == ESP_OK);
+    bool has_adc = (i2c_master_probe(bus, 0x40, 50) == ESP_OK);
+    if (!has_dac && !has_adc) {
+        ESP_LOGW(TAG, "ES8311 (0x18/0x19) и ES7210 (0x40) не найдены — ИИ-тракт отключён");
         return ESP_ERR_NOT_FOUND;
     }
-    s_ai.dev = es8311_create(bus, s_ai.addr, 100000);
-    ESP_RETURN_ON_FALSE(s_ai.dev, ESP_ERR_NO_MEM, TAG, "es8311_create");
 
-    /* --- I2S1 TX master: 48 кГц, слоты 32 бит stereo, MCLK на GPIO13 --- */
+    /* --- I2S1: дуплексная пара TX+RX одним вызовом (общие клоки) --- */
     i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_1, I2S_ROLE_MASTER);
     chan_cfg.auto_clear = true;
-    ESP_RETURN_ON_ERROR(i2s_new_channel(&chan_cfg, &s_ai.tx, NULL), TAG, "new channel");
-
-    i2s_std_config_t std_cfg = {
-        .clk_cfg  = I2S_STD_CLK_DEFAULT_CONFIG(ES_AI_FS),
-        .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO),
-        .gpio_cfg = {
-            .mclk = ES_AI_MCLK_PIN,      /* 256*FS = 12.288 МГц — шина на ES8311+ES7210 */
-            .bclk = ES_AI_SCLK_PIN,
-            .ws   = ES_AI_LRCK_PIN,
-            .dout = ES_AI_TX_PIN,
-            .din  = I2S_GPIO_UNUSED,     /* RX (GPIO11 <- ES7210) — этап 2 */
-            .invert_flags = { .mclk_inv = false, .bclk_inv = false, .ws_inv = false },
-        },
-    };
-    ESP_RETURN_ON_ERROR(i2s_channel_init_std_mode(s_ai.tx, &std_cfg), TAG, "init std");
-    ESP_RETURN_ON_ERROR(i2s_channel_enable(s_ai.tx), TAG, "enable");
+    ESP_RETURN_ON_ERROR(i2s_new_channel(&chan_cfg, &s_ai.tx, &s_ai.rx), TAG, "new channel");
     s_ai.i2s_ok = true;
 
-    /* --- Конфиг ES8311: MCLK с пина 2 (GPIO13), DAC 32 бит --- */
-    es8311_clock_config_t cclk = {
-        .mclk_inverted = false,
-        .sclk_inverted = false,
-        .mclk_from_mclk_pin = true,
-        .mclk_frequency = (int)ES_AI_MCLK_HZ,
-        .sample_frequency = ES_AI_FS,
-    };
-    ESP_RETURN_ON_ERROR(es8311_init(s_ai.dev, &cclk,
-                                    ES8311_RESOLUTION_32, ES8311_RESOLUTION_32),
-                        TAG, "es8311_init");
-    ESP_RETURN_ON_ERROR(es8311_voice_volume_set(s_ai.dev, ES_AI_TEST_VOLUME, NULL),
-                        TAG, "volume");
-    ESP_RETURN_ON_ERROR(es8311_voice_mute(s_ai.dev, false), TAG, "unmute");
+    if (has_dac) {
+        s_ai.addr = (i2c_master_probe(bus, 0x18, 50) == ESP_OK) ? 0x18 : 0x19;
+        s_ai.dev = es8311_create(bus, s_ai.addr, 100000);
+        ESP_RETURN_ON_FALSE(s_ai.dev, ESP_ERR_NO_MEM, TAG, "es8311_create");
 
-    ESP_LOGI(TAG, "ES8311 @0x%02X: init OK (FS=%u, MCLK=%lu Гц, слоты 32 бит, "
-             "GPIO13/12/10/9; OUTP/OUTN — тон 440 Гц)", s_ai.addr, ES_AI_FS,
-             (unsigned long)ES_AI_MCLK_HZ);
+        i2s_std_config_t tx_cfg = {
+            .clk_cfg  = I2S_STD_CLK_DEFAULT_CONFIG(ES_AI_FS),
+            .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO),
+            .gpio_cfg = {
+                .mclk = ES_AI_MCLK_PIN,
+                .bclk = ES_AI_SCLK_PIN,
+                .ws   = ES_AI_LRCK_PIN,
+                .dout = ES_AI_TX_PIN,
+                .din  = I2S_GPIO_UNUSED,
+                .invert_flags = { .mclk_inv = false, .bclk_inv = false, .ws_inv = false },
+            },
+        };
+        ESP_RETURN_ON_ERROR(i2s_channel_init_std_mode(s_ai.tx, &tx_cfg), TAG, "init tx");
+        ESP_RETURN_ON_ERROR(i2s_channel_enable(s_ai.tx), TAG, "enable tx");
+
+        es8311_clock_config_t cclk = {
+            .mclk_inverted = false,
+            .sclk_inverted = false,
+            .mclk_from_mclk_pin = true,
+            .mclk_frequency = (int)ES_AI_MCLK_HZ,
+            .sample_frequency = ES_AI_FS,
+        };
+        ESP_RETURN_ON_ERROR(es8311_init(s_ai.dev, &cclk,
+                                        ES8311_RESOLUTION_32, ES8311_RESOLUTION_32),
+                            TAG, "es8311_init");
+        ESP_RETURN_ON_ERROR(es8311_voice_volume_set(s_ai.dev, ES_AI_TEST_VOLUME, NULL),
+                            TAG, "volume");
+        ESP_RETURN_ON_ERROR(es8311_voice_mute(s_ai.dev, false), TAG, "unmute");
+        ESP_LOGI(TAG, "ES8311 @0x%02X: init OK (FS=%u, MCLK=%lu Гц, GPIO13/12/10/9)",
+                 s_ai.addr, ES_AI_FS, (unsigned long)ES_AI_MCLK_HZ);
+    }
+
+    if (has_adc) {
+        es7210_i2c_config_t i2c7210 = { .i2c_bus = bus, .i2c_addr = 0x40 };
+        ESP_RETURN_ON_ERROR(es7210_new_codec(&i2c7210, &s_ai.adc), TAG, "es7210_new_codec");
+
+        /* RX: те же пины клоков (дуплексная пара одного контроллера —
+         * совпадение пинов внутри контроллера допустимо). Если ES8311 нет,
+         * RX остаётся единственным мастером и водит клоки сам. */
+        i2s_std_config_t rx_cfg = {
+            .clk_cfg  = I2S_STD_CLK_DEFAULT_CONFIG(ES_AI_FS),
+            .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO),
+            .gpio_cfg = {
+                .mclk = ES_AI_MCLK_PIN,
+                .bclk = ES_AI_SCLK_PIN,
+                .ws   = ES_AI_LRCK_PIN,
+                .dout = I2S_GPIO_UNUSED,
+                .din  = ES_AI_RX_PIN,
+                .invert_flags = { .mclk_inv = false, .bclk_inv = false, .ws_inv = false },
+            },
+        };
+        ESP_RETURN_ON_ERROR(i2s_channel_init_std_mode(s_ai.rx, &rx_cfg), TAG, "init rx");
+        ESP_RETURN_ON_ERROR(i2s_channel_enable(s_ai.rx), TAG, "enable rx");
+
+        es7210_codec_config_t cfg7210 = {
+            .sample_rate_hz = ES_AI_FS,
+            .mclk_ratio     = 256,
+            .i2s_format     = ES7210_I2S_FMT_I2S,
+            .bit_width      = ES7210_I2S_BITS_32B,
+            .mic_bias       = ES_AI_MIC_BIAS,
+            .mic_gain       = ES_AI_MIC_GAIN,
+            .flags.tdm_enable = 0,
+        };
+        ESP_RETURN_ON_ERROR(es7210_config_codec(s_ai.adc, &cfg7210), TAG, "es7210_config_codec");
+        ESP_RETURN_ON_ERROR(es7210_config_volume(s_ai.adc, 0), TAG, "es7210_config_volume"); /* 0 dB */
+        ESP_LOGI(TAG, "ES7210 @0x40: config OK (FS=%u, MCLK=%lu Гц, 32 бит stereo, "
+                 "gain 30 dB, bias 2.87 В)", ES_AI_FS, (unsigned long)ES_AI_MCLK_HZ);
 
 #if ES_AI_BOOT_TEST
-    if (xTaskCreate(tone_task, "es_ai_tone", 4096, NULL, 5, NULL) != pdPASS) {
+        if (xTaskCreate(mic_task, "es_ai_mic", 4096, NULL, 5, NULL) != pdPASS) {
+            ESP_LOGW(TAG, "не удалось создать задачу захвата");
+        }
+#endif
+    }
+
+#if ES_AI_BOOT_TEST
+    if (has_dac && xTaskCreate(tone_task, "es_ai_tone", 4096, NULL, 5, NULL) != pdPASS) {
         ESP_LOGW(TAG, "не удалось создать задачу тест-тона");
     }
 #endif
+
+    ESP_LOGI(TAG, "ИИ-тракт: DAC=%s ADC=%s, I2S1 дуплекс, FS=%u",
+             has_dac ? "ES8311" : "-", has_adc ? "ES7210" : "-", ES_AI_FS);
     return ESP_OK;
 }

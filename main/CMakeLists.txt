@@ -77,6 +77,7 @@ idf_component_register(
         # --- штатные компоненты IDF (короткие имена) ---
         esp_driver_i2c              # driver/i2c_master.h
         es8311                      # вендоренный компонент components/es8311 (ИИ-тракт DAC)
+        es7210
         esp_driver_i2s              # driver/i2s_std.h
         esp_driver_gpio             # driver/gpio.h
         esp_driver_ledc             # driver/ledc.h (подсветка)
