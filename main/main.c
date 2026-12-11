@@ -37,6 +37,7 @@
 #include "audio_pipeline.h"
 #include "es9039q2m_esp32p4_driver.h"
 #include "codec_manager.h"
+#include "es_ai_codec.h"
 #include "es9039_fir.h"
 #include "sd_card.h"
 #include "web_ctrl.h"
@@ -623,8 +624,14 @@ void app_main(void)
     i2c_master_bus_handle_t bus;
     ESP_ERROR_CHECK(i2c_new_master_bus(&bus_cfg, &bus));
 
-    /* --- Опрос аудио-слотов: ES9039Q2M (0x48, музыка), ES8311 (0x40, ИИ) --- */
+    /* --- Опрос аудио-слотов: ES9039Q2M (0x48, музыка), ES8311 (0x18, DAC ИИ), ES7210 (0x40, микрофон ИИ) --- */
     codec_manager_init(bus);
+
+    /* --- ИИ-тракт: ES8311 (DAC) на I2S1 + тестовый тон при старте --- */
+    esp_err_t ai_err = es_ai_codec_init(bus);
+    if (ai_err != ESP_OK) {
+        ESP_LOGW("main", "ИИ-тракт (ES8311): %s — отключён", esp_err_to_name(ai_err));
+    }
 
     i2c_device_config_t dev_cfg = {
         .dev_addr_length = I2C_ADDR_BIT_LEN_7,

@@ -30,11 +30,12 @@ endif()
 
 idf_component_register(
     SRCS uac_dev.c
-        "codec_manager.c"
         "es9039q2m_esp32p4_driver.c"
         "es9039_fir.c"
         "es9039_fir_coeff.c"
         "decoder.c"
+        "codec_manager.c"     # опрос аудио-слотов по I2C (P2-15)
+        "es_ai_codec.c"       # ИИ-тракт: ES8311 (DAC) на I2S1, GPIO13/12/10/9
         "i2s_out.c"
         "http_source.c"
         "wifi_connect.c"
@@ -75,6 +76,7 @@ idf_component_register(
         usb_device_uac
         # --- штатные компоненты IDF (короткие имена) ---
         esp_driver_i2c              # driver/i2c_master.h
+        es8311                      # вендоренный компонент components/es8311 (ИИ-тракт DAC)
         esp_driver_i2s              # driver/i2s_std.h
         esp_driver_gpio             # driver/gpio.h
         esp_driver_ledc             # driver/ledc.h (подсветка)
