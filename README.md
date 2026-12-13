@@ -3,13 +3,13 @@
 Стационарный аудиоплеер (DAC-плеер + сабвуфер) на **Waveshare ESP32-P4-WIFI6-Touch-LCD-5** с цветным 5" IPS-экраном 720x1280.  
 Среда разработки: **VS Code + ESP-IDF 6.1**.
 
-> **Статус проекта:** Активная разработка. Актуальный `main` — коммит `8d2ac62` (11.12.2026,
-> см. «Изменения 11.12.2026» ниже); последний релизный тег — `v3.12-p4l`: FLAC over HTTP
-> (декодер + `http_source`), фикс web-контроллера P2-8 (`max_uri_handlers` 16→32),
-> UAC2 этап 1 (UAC2+MSC, 48 кГц), DLNA-рендерер, Python-порт DST-декодера.
+> **Статус проекта:** Активная разработка. Актуальный `main` — релизный тег `v3.12-p4n` (13.12.2026, см. «Изменения 13.12.2026» ниже): web-пульт — предзаполнение URL источника из статуса и `Cache-Control: no-store`; структура проекта дополнена описаниями файлов.
+> Предыдущий релизный тег — `v3.12-p4m` (11.12.2026): FLAC over HTTP (декодер + `http_source`), фикс web-контроллера P2-8 (`max_uri_handlers` 16→32), UAC2 этап 1 (UAC2+MSC, 48 кГц), DLNA-рендерер, Python-порт DST-декодера.
 > Предыдущий тег `v3.12-p4i`: P2-6 VU-метры на DSD-трактах (DoP/native) закрыты и
 > верифицированы — SYNTH 15/0, FILE 13/0; регресс одной командой `regress_p4i.ps1`
 > (Windows 10, gcc 16.2.0).
+
+
 > После тега p4i (08–10.12): фикс бут-лупа SDMMC/esp-hosted (`8168b92`), веб-настройки
 > Wi-Fi (`61e0e6d`), гвард DAC (`452b0c` + `d708702`), кодек-менеджер с вендорингом
 > es8311 (`28e6061`), UAC2 этап 1 — композит UAC2+MSC (`6da3a22`), чистка
@@ -17,6 +17,16 @@
 > Ранее: миграция на LVGL 9.6 через `espressif/esp_lvgl_port`, FFT-спектроанализатор,
 > вкладка «Спектр», отдельная вкладка «VU», Native DSD готов (после пайки R49),
 > DST-декодер верифицирован на хосте (cross.dff ok=10 fail=0); железо-смоуки с5–с7 — за P1-2.1.
+
+## Изменения 13.12.2026 (web-пульт, структура проекта)
+
+- Веб-пульт: поле URL предзаполняется текущим источником из `/api/status` (если поле пустое
+  и не в фокусе) — устранён тихий no-op кнопки GO при пустом поле.
+- Веб-пульт: страница отдаётся с `Cache-Control: no-store` — браузер не держит устаревшую копию.
+- Правка пульта внесена в исходник `tools/web_page.html`, `main/web_root.h` регенерирован
+  (`python tools/gen_web_root.py`). Вручную править `web_root.h` нельзя: правка, внесённая
+  в автогенерат, легла внутрь тернарника и ломала JS пульта.
+- Раздел «Структура проекта» дополнен описаниями файлов, отсутствовавших в списке.
 
 ## Изменения 11.12.2026 (HTTP-источник, web-контроллер)
 
@@ -363,6 +373,24 @@ idf.py build flash
 - `dsd_native.c` — Поддержка Native DSD (требует доработки железа).
 - `dst_dec.c` — Декодер DST-сжатия (SACD), до 6 каналов (P2-5).
 
+- `http_source.c` / `http_source.h` — HTTP-клиент источника: потоковый FLAC по URL (без Range: обрыв связи → воспроизведение с начала файла).
+- `wifi_connect.c` — подключение к Wi-Fi через сопроцессор ESP32-C6 (esp_wifi_remote + ESP-Hosted по SDIO).
+- `es_ai_codec.c` / `es_ai_codec.h` — ИИ-тракт на I2S1: ES8311 (DAC) + ES7210 (ADC), дуплекс TX+RX.
+- `codec_manager.c` / `codec_manager.h` — реестр кодеков и адресов (ES8311 0x18/0x19, ES7210 0x40, ES9039Q2M 0x48), выбор активного тракта.
+- `i2s_out.c` / `i2s_out.h` — ESP32-P4 как мастер BCLK/LRCK для ES9039Q2M (driver/i2s_std.h).
+- `es9039_fir.h`, `es9039_fir_coeff.h` — FIR-интерфейс и таблица коэффициентов ES9039.
+- `dlna_renderer.c` / `dlna_renderer.h` — DLNA-рендерер: SSDP, description.xml; `dlna_hooks.c` / `dlna_hooks.h` — привязка действий рендерера к аудиоконвейеру.
+- `uac_dev.c` / `uac_dev.h` + `tusb/` — UAC2 stage 1 (композит UAC2+MSC, 48 кГц; дескрипторы TinyUSB).
+- `usb_flash.c` / `usb_flash.h` — флешка как источник (USB-хост OTG FS, GPIO24/25); `usb_msc.c` / `usb_msc.h` — SD как USB Mass Storage для ПК (esp_tinyusb).
+- `playlist.c` / `playlist.h` — очередь воспроизведения (папка SD или .m3u); `stations.c` / `stations.h` — избранные радио-станции (NVS blob).
+- `meta.c` / `meta.h` — парсеры метаданных: ID3v2.2/2.3/2.4, ID3v1, FLAC vorbis comments.
+- `sd_card.c` / `sd_card.h` — монтирование SD-карты.
+- `ota_upd.c` / `ota_upd.h` — обновление прошивки без кабеля: файл с SD или по URL.
+- `pipeline_192k.h` — DSP-ядро фоно-тракта 192 кГц (WM8782 master: trim → DC-block → RIAA).
+- `ui_display.c`, `ui_touch.c`, `ui_font_ru_*.c` — дисплей MIPI-DSI + HX8394 + LVGL, тач, русские шрифты.
+- `gen_synth_dff.py` — генератор синтетических DFF для тестов.
+- `bench_esp_log_stub.h`, `bench_vu_dsd.c`, `phono_dsp_test.c` — стенды вне ESP-IDF (лог-стабы, проверка VU, тест фоно-DSP).
+- `web_root.h` — автогенерированный C-массив страницы пульта; править только `tools/web_page.html`.
 **tools/** — утилиты:
 
 - `gen_fir_coeffs.py` — Генерация коэффициентов FIR-фильтров.
@@ -381,8 +409,18 @@ idf.py build flash
   (synth_dsd64.dff и др.) генерируются скриптами из `main/` и `tools/` при прогоне
   регресса `regress_p4i.ps1` — их сознательно нет в репо (копирайт и объём).
 
+- `tools/web_page.html` — исходник веб-пульта; компилируется в `main/web_root.h` (`python tools/gen_web_root.py`).
+- `tools/ffmpeg-9.1-libavcodec/` — эталонный DSD/DST-декодер ffmpeg (dsd.c, dsddec.c, dstdec.c) для золотой сверки.
+- `tools/test_dlna.py`, `cut_and_verify.py`, `dst_walk.py` — вспомогательные тестовые скрипты.
+
+**components/** — вендореные драйверы: `es8311/`, `es7210/` — кодеки, портированы на i2c_master API (IDF 6.1).
 **docs/** — документация (FIR_CUSTOM_INTEGRATION.md, анализ DST, расчёты фоно-тракта, план ревью).  
+- `docs/*.md` — отчёты релизов (release_notes_v3.12-p4k, release_v3.12-p4j, CLOSING_v3.12-p4i),
+  анализ бут-лупа SD/Wi-Fi (fix_2026-12-08), USB_STAGE1_integration, test_vectors, p4a_notes;
+  `esp_lcd_hx8394.h` — справочный заголовок панели дисплея.
 **hardware/** — схемы и распиновка.
+- `hardware/razvodka.md` — разводка клоков (v5): WM8782 12,288 МГц, буфер SN74LVC3G17, три ветки.
+- `hardware/kalibrovka_emos.md` — калибровка петли ЭМОС: свип 20–200 Гц, G_cal, фазовая подгонка sub_set_delay.
 
 ## 📡 Native DSD и DST (продвинутый уровень)
 
