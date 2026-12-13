@@ -672,6 +672,7 @@ static esp_err_t api_diag(httpd_req_t *req)
 static esp_err_t page_handler(httpd_req_t *req)
 {
     httpd_resp_set_type(req, "text/html; charset=utf-8");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     httpd_resp_send(req, PAGE_HTML, HTTPD_RESP_USE_STRLEN);
     return ESP_OK;
 }

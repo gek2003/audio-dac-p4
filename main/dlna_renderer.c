@@ -16,6 +16,8 @@
 #include "freertos/task.h"
 #include "esp_log.h"
 #include "esp_mac.h"
+#include "esp_wifi.h"
+#include "esp_efuse.h"
 #include "esp_random.h"
 #include "esp_netif.h"
 #include "esp_netif_ip_addr.h"
@@ -156,8 +158,15 @@ static void refresh_ip(void)
 
 static void build_ids(void)
 {
+    /* ESP32-P4: Wi-Fi MAC живёт на сопроцессоре C6 (esp-hosted), в eFuse его нет.
+     * esp_read_mac(ESP_MAC_WIFI_STA) здесь не поддержан — даёт
+     * "E system_api: 0 mac type is incorrect" и uuid:00000000-...
+     * Берём MAC по Wi-Fi-интерфейсу (RPC к C6), фолбэк — базовый eFuse MAC. */
     uint8_t mac[6] = {0};
-    esp_read_mac(mac, ESP_MAC_WIFI_STA);
+    if (esp_wifi_get_mac(WIFI_IF_STA, mac) != ESP_OK &&
+        esp_efuse_mac_get_default(mac) != ESP_OK) {
+        ESP_LOGW(TAG, "MAC недоступен - UUID рендерера будет нулевым");
+    }
     snprintf(s_uuid, sizeof(s_uuid),
              "uuid:%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
              mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
