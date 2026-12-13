@@ -73,6 +73,7 @@ static const char *TAG = "decoder";
 #define DEC_TASK_STACK       20480          /* ~20 КБ по рекомендации README компонента */
 #define DEC_TASK_PRIO        11
 #define DEC_STOP_DRAIN_MS    2000
+#define DEC_ACC_SIZE         (DEC_READ_CHUNK + 16 * 1024)  /* [P3-EOS] carry + чанк */
 
 #include "i2s_out.h"
 
@@ -89,6 +90,10 @@ typedef struct {
     uint8_t                   *read_buf;
     uint8_t                   *out_buf;
     uint32_t                   out_buf_size;
+    uint8_t                   *pcm_buf;      /* [P3-PCM] выход декодера (до конверсии) */
+    uint32_t                   pcm_buf_size;
+    uint8_t                   *acc_buf;      /* [P3-EOS] накопитель входа (carry+чанк) */
+    size_t                     carry_len;    /* [P3-EOS] необработанный хвост входа */
     uint32_t                   current_fs;
     uint8_t                    current_bits;
     uint8_t                    current_channel;
@@ -158,6 +163,21 @@ static void apply_rate_with_dac(uint32_t fs)
         return;
     }
     s_pending_fs = fs;
+    /* [P3-ROUTE] Hi-Fi DAC отсутствует — частоту ведём через fallback
+     * (ES8311), без SRC lock и mute ES9039. 48 кГц принимается нативно,
+     * прочие играются на 48000 (сдвиг высоты) до полного multi-rate. */
+    if (!i2s_out_hifi_present_state()) {
+        esp_err_t fb_err = i2s_out_apply_fs(fs);
+        if (fb_err == ESP_OK) {
+            s_dec.current_fs = fs;
+            ESP_LOGI(TAG, "Частота воспроизведения (fallback ES8311): %lu Гц",
+                     (unsigned long)fs);
+        } else {
+            ESP_LOGW(TAG, "Fallback: FS %lu Гц не принята — играем на 48000 (сдвиг высоты)",
+                     (unsigned long)fs);
+        }
+        return;
+    }
     esp_err_t err = es9039_switch_frequency(apply_rate_cb, NULL, 500, fs);
     if (err == ESP_OK) {
         s_dec.current_fs = fs;
@@ -169,6 +189,21 @@ static void apply_rate_with_dac(uint32_t fs)
 }
 
 /* ------------------- Конверсия PCM к 32-битным слотам --------------------- */
+
+/* [P3-EOS] Флаг «источник закончился» — взводится колбэком http_source
+ * (EOF или ошибка). Раньше он не передавался вовсе, и декодер физически
+ * не мог узнать о конце файла — отсюда «вечное» воспроизведение. */
+static volatile bool s_src_ended = false;
+
+static void src_evt_cb(http_source_evt_t evt, void *user)
+{
+    (void)user;
+    if (evt == HTTP_SRC_EOF || evt == HTTP_SRC_ERROR) {
+        s_src_ended = true;
+    }
+}
+
+
 
 /* buf: PCM на выходе декодера (16/24/32 бит), out: массив int32 (L,R) */
 static size_t convert_to_32bit(const uint8_t *src, size_t src_len, uint8_t bits,
@@ -225,6 +260,110 @@ static size_t convert_to_32bit(const uint8_t *src, size_t src_len, uint8_t bits,
         }
     }
     return out_used;
+}
+
+/* [P3-EOS] Прогон входного пакета через декодер. Ключевой фикс: декодер НЕ
+ * сдвигает raw.buffer сам — байты, съеденные за вызов, возвращает в
+ * raw.consumed, и продвигать вход обязан вызывающий. Старый код скармливал
+ * один и тот же пакет бесконечно (отсюда «вечный трек» и тремоло из
+ * повторяющегося фрейма). Функция сама продвигает raw по raw.consumed,
+ * пишет фреймы в I²S и обновляет info/прогресс/статистику.
+ * Возврат: true — пакет отработан (или не осталось прогресса: сохранить
+ * хвост), false — ошибка декодирования или стоп. */
+static bool decode_run(esp_audio_simple_dec_raw_t *raw, bool *info_known)
+{
+    const bool empty_flush = (raw->len == 0);   /* финальный флаш (eos, len=0) */
+
+    for (;;) {
+        if (s_dec.stop_requested) return false;
+        if (raw->len == 0 && !raw->eos) return true;    /* вход исчерпан — норма */
+
+        esp_audio_simple_dec_out_t frame = {
+            .buffer = s_dec.pcm_buf,
+            .len    = s_dec.pcm_buf_size,
+        };
+        esp_audio_err_t r = esp_audio_simple_dec_process(s_dec.dec, raw, &frame);
+
+        if (r == ESP_AUDIO_ERR_BUFF_NOT_ENOUGH) {
+            uint32_t need = frame.needed_size ? frame.needed_size
+                                              : (s_dec.pcm_buf_size * 2);
+            uint8_t *b_out = heap_caps_realloc(s_dec.out_buf, need,
+                                               MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (b_out == NULL) b_out = realloc(s_dec.out_buf, need);
+            uint8_t *b_pcm = heap_caps_realloc(s_dec.pcm_buf, need,
+                                               MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (b_pcm == NULL) b_pcm = realloc(s_dec.pcm_buf, need);
+            if (b_out == NULL || b_pcm == NULL) {
+                ESP_LOGE(TAG, "Не удалось расширить выходные буферы до %lu байт",
+                         (unsigned long)need);
+                return false;
+            }
+            s_dec.out_buf = b_out;      s_dec.out_buf_size = need;
+            s_dec.pcm_buf = b_pcm;      s_dec.pcm_buf_size = need;
+            continue;
+        }
+        if (r != ESP_AUDIO_ERR_OK) {
+            ESP_LOGW(TAG, "Декодирование вернуло 0x%x", r);
+            return false;
+        }
+
+        if (empty_flush) {
+            /* флаш сделан: выписали (если было что) — и хватит */
+            if (frame.decoded_size > 0) {
+                size_t out_len = convert_to_32bit(s_dec.pcm_buf, frame.decoded_size,
+                                                  s_dec.current_bits ? s_dec.current_bits : 16,
+                                                  s_dec.current_channel ? s_dec.current_channel : 2,
+                                                  s_dec.out_buf, s_dec.out_buf_size);
+                if (out_len > 0) i2s_out_write(s_dec.out_buf, out_len);
+            }
+            return true;
+        }
+
+        /* продвигаем вход сами: декодер не сдвигает raw */
+        uint32_t ate = raw->consumed;
+        if (ate > 0) {
+            if (ate > raw->len) ate = raw->len;   /* защита от завышения consumed */
+            raw->buffer += ate;
+            raw->len    -= ate;
+            s_dec.consumed += ate;
+        }
+
+        if (frame.decoded_size == 0) {
+            if (ate == 0) {
+                return true;
+            }
+            continue;                         /* данные съедены, фрейм ещё собирается */
+        }
+
+        if (!(*info_known)) {
+            esp_audio_simple_dec_info_t info = { 0 };
+            if (esp_audio_simple_dec_get_info(s_dec.dec, &info) == ESP_AUDIO_ERR_OK
+                && info.sample_rate > 0) {
+                ESP_LOGI(TAG, "Аудио: %lu Гц, %d бит, %d кан., %lu кбит/с",
+                         (unsigned long)info.sample_rate,
+                         info.bits_per_sample, info.channel,
+                         (unsigned long)(info.bitrate / 1000));
+                apply_rate_with_dac(info.sample_rate);
+                s_dec.current_bits = info.bits_per_sample;
+                s_dec.current_channel = info.channel;
+                s_dec.info_bitrate = info.bitrate;
+                *info_known = true;
+            }
+        }
+
+        /* точный прогресс: сэмплы до конверсии (байт PCM / (кан * ширина)) */
+        uint32_t ch = s_dec.current_channel ? s_dec.current_channel : 2;
+        uint32_t by = (s_dec.current_bits ? s_dec.current_bits : 16) / 8;
+        if (by > 0) s_dec.samples += frame.decoded_size / (ch * by);
+
+        /* [P3-PCM] конверсия из ОТДЕЛЬНОГО буфера декодера (без алиасинга) */
+        size_t out_len = convert_to_32bit(s_dec.pcm_buf, frame.decoded_size,
+                                          s_dec.current_bits ? s_dec.current_bits : 16,
+                                          ch, s_dec.out_buf, s_dec.out_buf_size);
+        if (out_len > 0) {
+            i2s_out_write(s_dec.out_buf, out_len);
+        }
+    }
 }
 
 /* ---------------- Мягкая пауза файлов: fade громкостью ЦАПа (P4b/P4-20) ---
@@ -608,9 +747,9 @@ static void decoder_task(void *arg)
     ESP_LOGI(TAG, "Декодер открыт, тип = %s", esp_audio_simple_dec_get_name(cfg.dec_type));
 
     bool info_known = false;
-    bool input_ended = false;
     bool is_stream = http_source_is_stream();   /* радио: mute из decoder_pause */
     bool pcm_paused = false;
+    bool flushed = false;                       /* [P3-EOS] EOS уже подан декодеру */
 
     while (!s_dec.stop_requested) {
         /* Переход паузы: файлы — fade (как в DoP); радио не трогаем —
@@ -637,8 +776,20 @@ static void decoder_task(void *arg)
                 s_dec.out_buf_size = DEC_OUT_BUF_MIN;
                 s_dec.out_buf = malloc(s_dec.out_buf_size);
             }
-            if (s_dec.out_buf == NULL) {
-                ESP_LOGE(TAG, "Нет памяти под выходной буфер PCM");
+            /* [P3-PCM] отдельный буфер под выход декодера: конверсия читает
+             * из pcm_buf и пишет в out_buf — алиасинг src==dst запрещён */
+            s_dec.pcm_buf_size = DEC_OUT_BUF_MIN;
+            s_dec.pcm_buf = heap_caps_malloc(s_dec.pcm_buf_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (s_dec.pcm_buf == NULL) {
+                s_dec.pcm_buf_size = DEC_OUT_BUF_MIN;
+                s_dec.pcm_buf = malloc(s_dec.pcm_buf_size);
+            }
+            /* [P3-EOS] накопитель входа: хвост, недоеденный декодером (carry),
+             * плюс свежий чанк из ringbuf — без него хвосты фреймов терялись */
+            s_dec.acc_buf = heap_caps_malloc(DEC_ACC_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (s_dec.acc_buf == NULL) s_dec.acc_buf = malloc(DEC_ACC_SIZE);
+            if (s_dec.out_buf == NULL || s_dec.pcm_buf == NULL || s_dec.acc_buf == NULL) {
+                ESP_LOGE(TAG, "Нет памяти под буферы PCM/входа");
                 break;
             }
         }
@@ -648,8 +799,20 @@ static void decoder_task(void *arg)
         uint8_t *data = (uint8_t *)xRingbufferReceiveUpTo(s_dec.ring, &chunk,
                                                           pdMS_TO_TICKS(500), DEC_READ_CHUNK);
         if (data == NULL) {
-            if (input_ended) {
-                ESP_LOGI(TAG, "Входной поток завершён");
+            /* кольцо пусто. [P3-EOS] Файл: если источник закончился —
+             * дочитываем хвост с EOS и завершаемся. Радио: ждём дальше. */
+            if (!is_stream && (s_src_ended || !http_source_running())) {
+                if (!flushed) {
+                    flushed = true;
+                    esp_audio_simple_dec_raw_t raw = {
+                        .buffer = s_dec.acc_buf,
+                        .len = (uint32_t)s_dec.carry_len,
+                        .eos = true,
+                    };
+                    (void)decode_run(&raw, &info_known);
+                    s_dec.carry_len = 0;
+                    ESP_LOGI(TAG, "Входной поток завершён");
+                }
                 break;
             }
             continue;   /* ждём новые данные от http_source */
@@ -661,78 +824,34 @@ static void decoder_task(void *arg)
             meta_feed(data, chunk);
         }
 
+        /* [P3-EOS] сборка пакета: carry (хвост с прошлой итерации) + чанк */
+        size_t feed_len = s_dec.carry_len;
+        size_t space = DEC_ACC_SIZE - feed_len;
+        size_t take = (chunk < space) ? chunk : space;
+        if (take < chunk) {
+            ESP_LOGW(TAG, "Переполнение входного буфера, потеряно %u байт",
+                     (unsigned)(chunk - take));
+        }
+        memcpy(s_dec.acc_buf + feed_len, data, take);
+        feed_len += take;
+        vRingbufferReturnItem(s_dec.ring, (void *)data);
+
         esp_audio_simple_dec_raw_t raw = {
-            .buffer = data,
-            .len = (uint32_t)chunk,
+            .buffer = s_dec.acc_buf,
+            .len = (uint32_t)feed_len,
             .eos = false,
         };
-        bool consumed_all = false;
-        while (!consumed_all && !s_dec.stop_requested) {
-            esp_audio_simple_dec_out_t frame = {
-                .buffer = s_dec.out_buf,
-                .len = s_dec.out_buf_size,
-            };
-            esp_audio_err_t r = esp_audio_simple_dec_process(s_dec.dec, &raw, &frame);
-            if (r == ESP_AUDIO_ERR_BUFF_NOT_ENOUGH) {
-                /* расширяем выходной буфер и повторяем */
-                uint8_t *bigger = heap_caps_realloc(s_dec.out_buf, frame.needed_size,
-                                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-                if (bigger == NULL) {
-                    bigger = realloc(s_dec.out_buf, frame.needed_size);
-                }
-                if (bigger != NULL) {
-                    s_dec.out_buf = bigger;
-                    s_dec.out_buf_size = frame.needed_size;
-                    continue;
-                }
-                ESP_LOGE(TAG, "Не удалось расширить выходной буфер до %lu байт",
-                         (unsigned long)frame.needed_size);
-                break;
-            }
-            if (r != ESP_AUDIO_ERR_OK) {
-                ESP_LOGW(TAG, "Декодирование вернуло 0x%x, пропускаем чанк", r);
-                break;
-            }
-            s_dec.consumed += raw.consumed;   /* сжатые байты, съеденные парсером */
-            if (frame.decoded_size == 0) {
-                break;   /* парсер ещё собирает фрейм */
-            }
-
-            if (!info_known) {
-                esp_audio_simple_dec_info_t info = { 0 };
-                if (esp_audio_simple_dec_get_info(s_dec.dec, &info) == ESP_AUDIO_ERR_OK
-                    && info.sample_rate > 0) {
-                    ESP_LOGI(TAG, "Аудио: %lu Гц, %d бит, %d кан., %lu кбит/с",
-                             (unsigned long)info.sample_rate,
-                             info.bits_per_sample, info.channel,
-                             (unsigned long)(info.bitrate / 1000));
-                    apply_rate_with_dac(info.sample_rate);
-                    s_dec.current_bits = info.bits_per_sample;
-                    s_dec.current_channel = info.channel;
-                    s_dec.info_bitrate = info.bitrate;
-                    info_known = true;
-                }
-            }
-
-            /* точный прогресс: сэмплы до конверсии (байт PCM / (кан * ширина)) */
-            uint32_t ch = s_dec.current_channel ? s_dec.current_channel : 2;
-            uint32_t by = (s_dec.current_bits ? s_dec.current_bits : 16) / 8;
-            if (by > 0) s_dec.samples += frame.decoded_size / (ch * by);
-
-            size_t out_len = convert_to_32bit(frame.buffer, frame.decoded_size,
-                                              s_dec.current_bits ? s_dec.current_bits : 16,
-                                              s_dec.current_channel ? s_dec.current_channel : 2,
-                                              s_dec.out_buf, s_dec.out_buf_size);
-            if (out_len > 0) {
-                i2s_out_write(s_dec.out_buf, out_len);
-            }
-
-            if (raw.len == 0) {
-                consumed_all = true;
-            }
+        if (!decode_run(&raw, &info_known)) {
+            /* ошибка декодирования или стоп: остаток входа не спасаем */
+            s_dec.carry_len = 0;
+            if (s_dec.stop_requested) break;
+            continue;
         }
-
-        vRingbufferReturnItem(s_dec.ring, (void *)data);
+        /* [P3-EOS] необработанный хвост — в carry (он уже в начале acc_buf) */
+        s_dec.carry_len = raw.len;
+        if (raw.len > 0) {
+            memmove(s_dec.acc_buf, raw.buffer, raw.len);
+        }
     }
 
     if (!is_stream) {
@@ -748,6 +867,16 @@ cleanup:
         free(s_dec.out_buf);
         s_dec.out_buf = NULL;
         s_dec.out_buf_size = 0;
+    }
+    if (s_dec.pcm_buf != NULL) {
+        free(s_dec.pcm_buf);
+        s_dec.pcm_buf = NULL;
+        s_dec.pcm_buf_size = 0;
+    }
+    if (s_dec.acc_buf != NULL) {
+        free(s_dec.acc_buf);
+        s_dec.acc_buf = NULL;
+        s_dec.carry_len = 0;
     }
     if (s_dec.read_buf != NULL) {
         free(s_dec.read_buf);
@@ -814,7 +943,9 @@ esp_err_t decoder_start(const char *url, decoder_type_t type, bool is_stream_hin
             }
         } else {
             /* запускаем HTTP-читатель в этот же ringbuf */
-            esp_err_t err = http_source_start(url, s_dec.ring, NULL, NULL);
+            /* [P3-EOS] колбэк сообщит декодеру о конце файла/ошибке источника */
+            s_src_ended = false;
+            esp_err_t err = http_source_start(url, s_dec.ring, src_evt_cb, NULL);
             if (err != ESP_OK) {
                 vRingbufferDelete(s_dec.ring);
                 s_dec.ring = NULL;

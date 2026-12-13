@@ -39,6 +39,7 @@
 #include <math.h>
 #include "spectrum.h"
 #include "ui.h"
+#include "i2s_out.h"
 
 static const char *TAG = "i2s_out";
 
@@ -55,6 +56,7 @@ static const char *TAG = "i2s_out";
 #define I2S_OUT_DOUT_PIN    GPIO_NUM_48
 
 #define I2S_OUT_DEFAULT_FS  44100
+#define ES_AI_FALLBACK_FS   48000   /* нативная частота fallback-тракта ES8311 (es_ai_codec.c) */
 
 typedef struct {
     i2s_chan_handle_t tx;
@@ -64,6 +66,32 @@ typedef struct {
 } i2s_out_ctx_t;
 
 static i2s_out_ctx_t s_i2s = { .tx = NULL, .fs = 0, .running = false, .paused = false };
+
+/* [P3-ROUTE] --- fallback-выход: ES8311, когда ES9039Q2M не найден -------- */
+static volatile bool s_hifi_present = false;
+static i2s_out_fallback_write_t s_fb_write = NULL;
+static i2s_out_fallback_fs_t    s_fb_fs    = NULL;
+static bool s_dop_warned = false;
+
+void i2s_out_set_fallback(i2s_out_fallback_write_t wr, i2s_out_fallback_fs_t fs_cb)
+{
+    s_fb_write = wr;
+    s_fb_fs = fs_cb;
+    ESP_LOGI(TAG, "Fallback-выход зарегистрирован (ES8311)");
+}
+
+void i2s_out_hifi_present(bool present)
+{
+    if (s_hifi_present != present) {
+        ESP_LOGI(TAG, "Маршрут вывода: %s", present ? "ES9039Q2M (Hi-Fi)" : "ES8311 (fallback)");
+    }
+    s_hifi_present = present;
+}
+
+bool i2s_out_hifi_present_state(void)
+{
+    return s_hifi_present;
+}
 
 esp_err_t i2s_out_init(void)
 {
@@ -120,6 +148,14 @@ esp_err_t i2s_out_apply_fs(uint32_t fs)
     }
     if (fs == s_i2s.fs) {
         return ESP_OK;
+    }
+    /* [P3-ROUTE] без Hi-Fi DAC частоту ведём на fallback (ES8311):
+     * BCLK/LRCK I2S0 не пересобираем — DAC не подключён; фактическая
+     * частота fallback-тракта — 48000 Гц (см. es_ai_codec.c) */
+    if (!s_hifi_present && s_fb_fs != NULL) {
+        esp_err_t fb_err = s_fb_fs(fs);
+        s_i2s.fs = ES_AI_FALLBACK_FS;   /* фактическая частота вывода */
+        return fb_err;
     }
     i2s_std_clk_config_t clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(fs);
     /* MCLK-вывод не используется, mclk_multiple не важен */
@@ -220,9 +256,9 @@ static void vu_rms_compute(const int32_t *pcm, size_t bytes)
     }
 }
 
-esp_err_t i2s_out_write(const void *pcm, size_t bytes)
+esp_err_t i2s_out_write(void *pcm, size_t bytes)
 {
-    if (s_i2s.tx == NULL) {
+    if (s_i2s.tx == NULL && s_fb_write == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
 	/* [P2-2 R1b] канал жив — только теперь кормим спектр и метр */
@@ -230,7 +266,20 @@ esp_err_t i2s_out_write(const void *pcm, size_t bytes)
 	if (s_meter_en) vu_rms_compute((const int32_t *)pcm, bytes);
     while (s_i2s.paused) {
         vTaskDelay(pdMS_TO_TICKS(50));
-        if (s_i2s.tx == NULL) return ESP_ERR_INVALID_STATE;  /* [P2-2 R1] deinit во время паузы */
+        if (s_i2s.tx == NULL && s_fb_write == NULL) return ESP_ERR_INVALID_STATE;  /* [P2-2 R1] deinit во время паузы */
+    }
+    /* [P3-ROUTE] Hi-Fi DAC отсутствует — поток на ES8311 (fallback).
+     * DoP/native DSD на ES8311 не воспроизводимы: маркер DoP в старшем
+     * байте сыграл бы как PCM-шум — блок честно пропускаем. */
+    if (!s_hifi_present && s_fb_write != NULL) {
+        if (is_dop_frames((const int32_t *)pcm, bytes / (2 * sizeof(int32_t)))) {
+            if (!s_dop_warned) {
+                ESP_LOGW(TAG, "Fallback ES8311: DoP не поддерживается — блок пропущен");
+                s_dop_warned = true;
+            }
+            return ESP_OK;
+        }
+        return s_fb_write(pcm, bytes);
     }
     size_t written = 0;
     ESP_RETURN_ON_ERROR(i2s_channel_write(s_i2s.tx, pcm, bytes, &written, -1), TAG, "write");

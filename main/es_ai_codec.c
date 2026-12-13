@@ -22,6 +22,7 @@
 #include "driver/gpio.h"
 #include "es8311.h"
 #include "es7210.h"
+#include "i2s_out.h"
 
 static const char *TAG = "es_ai";
 
@@ -36,9 +37,19 @@ static const char *TAG = "es_ai";
 #define ES_AI_PA_CTRL_PIN  GPIO_NUM_53   /* NS4150B: 1 = работа, 0 = shutdown */
 
 #define ES_AI_BOOT_TEST       1      /* 0 — отключить оба теста при старте */
+#define ES_AI_TEST_TONE_EN    0      /* [P3-GAIN] проверочный тон 440 Гц при старте — выключен */
 #define ES_AI_TEST_TONE_MS    10000   /* было 5000 */
 #define ES_AI_TEST_TONE_HZ    440
 #define ES_AI_TEST_VOLUME     100     /* было 60 */     /* 0..100 */
+#define ES_AI_FALLBACK_VOLUME 100     /* громкость fallback-маршрута (0..100) */
+#define ES_AI_FALLBACK_GAIN_NUM 1    /* [P3-GAIN] программное усиление: 12=+21.6 дБ, настраивается одним числом */
+/* гейн 1: чистый тракт, громкости хватает */
+/* [P3-GAIN] колено лимитера: 3/4 полного диапазона post-gain.
+ * При гейне 12 это вход выше ~-24 дБFS — всё громче мягко поджимается
+ * вместо жёсткой сатурации. Настраивается одним числом (доли INT32_MAX).
+ * Порог ниже (например * 1 / 2) — больше запаса и плотнее звук, но заметнее компрессия;
+ * выше (* 7 / 8) — прозрачнее, но ближе к жёсткому клипу. */
+#define ES_AI_FALLBACK_KNEE  (2147483647LL * 3 / 4)
 #define ES_AI_MIC_TEST_MS     15000  /* длительность захвата */
 #define ES_AI_MIC_LOG_MS      500    /* интервал лога RMS */
 #define ES_AI_MIC_GAIN        ES7210_MIC_GAIN_30DB
@@ -55,6 +66,11 @@ typedef struct {
 
 static es_ai_ctx_t s_ai = {0};
 
+/* [P3-ROUTE] Флаг активации fallback-маршрута (декодер -> ES8311).
+ * Используется и fallback-записью, и тест-тоном: тон глушит кодек
+ * только если fallback ещё не начал играть. */
+static bool s_fb_started = false;
+
 /* [P3-PA] --- Усилитель NS4150B на динамик: включение по PA_CTRL (GPIO53) --- */
 static esp_err_t pa_amp_enable(bool on)
 {
@@ -69,6 +85,7 @@ static esp_err_t pa_amp_enable(bool on)
 }
 
 /* --- Тест TX: тон 440 Гц 5 с, потом тишина (auto_clear) и mute --- */
+#if ES_AI_TEST_TONE_EN
 static void tone_task(void *arg)
 {
     enum { FRAMES = 256 };
@@ -78,6 +95,7 @@ static void tone_task(void *arg)
     TickType_t t0 = xTaskGetTickCount();
     double ph = 0.0;
     while ((xTaskGetTickCount() - t0) < pdMS_TO_TICKS(ES_AI_TEST_TONE_MS)) {
+        if (s_fb_started) break;   /* [P3-ROUTE] трек пошёл — тон срочно стоп */
         for (int i = 0; i < FRAMES; i++, ph += w) {
             int32_t s = (int32_t)(amp * sin(ph));
             buf[2 * i] = s; buf[2 * i + 1] = s;
@@ -85,13 +103,21 @@ static void tone_task(void *arg)
         size_t written = 0;
         if (i2s_channel_write(s_ai.tx, buf, sizeof(buf), &written, -1) != ESP_OK) break;
     }
-    (void)es8311_voice_mute(s_ai.dev, true);
-    /* [P3-PA] Усилитель остаётся включённым после теста: путь
-     * декодер -> ES8311 -> NS4150B заведём следующим шагом; щелчка нет —
-     * кодек в mute, громкость не меняется. */
-    ESP_LOGI(TAG, "Проверочный тон завершён, ES8311 заглушен");
+    /* [P3-ROUTE] mute только если fallback ещё не играл — иначе глушим
+     * уже звучащий декодер (гонка abort-тона с активацией fallback). */
+    if (!s_fb_started) {
+        (void)es8311_voice_mute(s_ai.dev, true);
+        /* [P3-PA] Усилитель остаётся включённым после теста: путь
+         * декодер -> ES8311 -> NS4150B заведём следующим шагом; щелчка нет —
+         * кодек в mute, громкость не меняется. */
+        ESP_LOGI(TAG, "Проверочный тон завершён, ES8311 заглушен");
+    } else {
+        ESP_LOGI(TAG, "Проверочный тон прерван: fallback-маршрут активен");
+    }
     vTaskDelete(NULL);
 }
+#endif
+
 
 /* --- Тест RX: 15 с захвата, RMS по каналам каждые 500 мс --- */
 static void mic_task(void *arg)
@@ -126,6 +152,57 @@ static void mic_task(void *arg)
     }
     ESP_LOGI(TAG, "Захват ES7210: тестовый прогон завершён, RX остаётся активен");
     vTaskDelete(NULL);
+}
+
+/* [P3-ROUTE] --- Fallback-выход: декодер играет через ES8311, если нет ES9039 --- */
+
+/* [P3-GAIN] буфер усиливается на месте — сигнатура без const
+ * (совпадает с типом колбэка в i2s_out.h) */
+static esp_err_t es_ai_fallback_write(void *pcm, size_t bytes)
+{
+    if (s_ai.tx == NULL) return ESP_ERR_INVALID_STATE;
+    if (!s_fb_started) {
+        (void)es8311_voice_volume_set(s_ai.dev, ES_AI_FALLBACK_VOLUME, NULL);
+        (void)es8311_voice_mute(s_ai.dev, false);
+        s_fb_started = true;
+        ESP_LOGI(TAG, "Fallback: маршрут декодер->ES8311 активирован (vol=%d)",
+                 ES_AI_FALLBACK_VOLUME);
+    }
+    /* [P3-GAIN] усиление с мягким коленом: ниже порога — точный гейн ×12
+     * (int64, без FPU), выше — плавное поджатие до 0 dBFS, непрерывное
+     * по значению и наклону (щелчка на стыке нет). */
+    int32_t *w = (int32_t *)pcm;
+    size_t n = bytes / sizeof(int32_t);
+    const int64_t knee = ES_AI_FALLBACK_KNEE;
+    const float knee_w = (float)(2147483648LL - knee);
+    for (size_t i = 0; i < n; i++) {
+        int64_t g = (int64_t)w[i] * ES_AI_FALLBACK_GAIN_NUM;
+        int64_t a = (g >= 0) ? g : -g;
+        if (a > knee) {
+            float x = (float)(a - knee) / knee_w;
+            float t = (x >= 3.0f) ? 1.0f
+                    : x * (27.0f + x * x) / (27.0f + 9.0f * x * x);
+            int64_t v = knee + (int64_t)(knee_w * t);
+            if (v > 2147483000LL) v = 2147483000LL;
+            w[i] = (int32_t)((g >= 0) ? v : -v);
+        } else {
+            w[i] = (int32_t)g;
+        }
+    }
+    size_t written = 0;
+    esp_err_t err = i2s_channel_write(s_ai.tx, pcm, bytes, &written, -1);
+    return (err == ESP_OK && written == bytes) ? ESP_OK : ESP_FAIL;
+}
+
+/* v1: только 48000 Гц (нативная частота тракта). Остальные частоты пока
+ * играют на 48к — полный multi-rate сделаем следующим патчем. */
+static esp_err_t es_ai_fallback_set_fs(uint32_t fs)
+{
+    if (s_ai.tx == NULL) return ESP_ERR_INVALID_STATE;
+    if (fs == ES_AI_FS) return ESP_OK;
+    ESP_LOGW(TAG, "Fallback ES8311: FS=%lu Гц не переключена — играем на 48000",
+             (unsigned long)fs);
+    return ESP_ERR_NOT_SUPPORTED;
 }
 
 esp_err_t es_ai_codec_init(i2c_master_bus_handle_t bus)
@@ -185,6 +262,8 @@ esp_err_t es_ai_codec_init(i2c_master_bus_handle_t bus)
         ESP_RETURN_ON_ERROR(pa_amp_enable(true), TAG, "pa enable");
         ESP_LOGI(TAG, "ES8311 @0x%02X: init OK (FS=%u, MCLK=%lu Гц, GPIO13/12/10/9)",
                  s_ai.addr, ES_AI_FS, (unsigned long)ES_AI_MCLK_HZ);
+        /* [P3-ROUTE] регистрируем ES8311 как fallback-выход декодера */
+        i2s_out_set_fallback(es_ai_fallback_write, es_ai_fallback_set_fs);
     }
 
     if (has_adc) {
@@ -230,7 +309,7 @@ esp_err_t es_ai_codec_init(i2c_master_bus_handle_t bus)
 #endif
     }
 
-#if ES_AI_BOOT_TEST
+#if ES_AI_BOOT_TEST && ES_AI_TEST_TONE_EN
     if (has_dac && xTaskCreate(tone_task, "es_ai_tone", 4096, NULL, 5, NULL) != pdPASS) {
         ESP_LOGW(TAG, "не удалось создать задачу тест-тона");
     }
