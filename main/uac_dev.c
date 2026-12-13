@@ -20,7 +20,6 @@ static esp_err_t uac_output(uint8_t *buf, size_t len, void *arg) {
     if (!s_active) return 0;              // short frame -> host backs off
     (void)i2s_out_write(buf, len);        // R6: arbitration with MSC/adc:// at integration
     return len;
-    return ESP_OK;
 }
 
 static void uac_volume(uint32_t percent, void *arg) {
@@ -48,6 +47,8 @@ static void uac_svc(void *arg) {
 }
 
 esp_err_t uac_dev_init(void) {
+    s_req = xSemaphoreCreateBinary();
+    configASSERT(s_req);
     uac_device_config_t cfg = {
         .skip_tinyusb_init = true,   // композит MSC+UAC2: TinyUSB стартуем сами
         .spk_itf_num = 1,
@@ -60,6 +61,7 @@ esp_err_t uac_dev_init(void) {
     };
     esp_err_t err = uac_device_init(&cfg);   // R3: exact install-call name in 1.3.2
     if (err != ESP_OK) { ESP_LOGE(TAG, "uac_device_install: %s", esp_err_to_name(err)); return err; }
+      xTaskCreate(uac_svc, "uac_svc", UAC_SVC_STACK, NULL, 5, NULL);
     ESP_LOGI(TAG, "UAC2 stage 1 up: composite with MSC, 48000 Hz (fixed)");
     return ESP_OK;
 }

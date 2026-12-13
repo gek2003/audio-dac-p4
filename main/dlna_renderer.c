@@ -828,11 +828,6 @@ static esp_err_t event_handler(httpd_req_t *req)
         "GENA SUBSCRIBE not implemented; poll GetTransportInfo/GetPositionInfo");
 }
 
-/* Unhandled URI */
-static esp_err_t dlna_404(httpd_req_t *req)
-{
-    return httpd_resp_send_404(req);
-}
 /* --- SSDP ----------------------------------------------------------------- */
 
 /* M-SEARCH-ответ уникастом на адрес спрашивающего (from.sin_addr), но с
