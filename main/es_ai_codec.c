@@ -36,9 +36,9 @@ static const char *TAG = "es_ai";
 #define ES_AI_PA_CTRL_PIN  GPIO_NUM_53   /* NS4150B: 1 = работа, 0 = shutdown */
 
 #define ES_AI_BOOT_TEST       1      /* 0 — отключить оба теста при старте */
-#define ES_AI_TEST_TONE_MS    5000
+#define ES_AI_TEST_TONE_MS    10000   /* было 5000 */
 #define ES_AI_TEST_TONE_HZ    440
-#define ES_AI_TEST_VOLUME     60     /* 0..100 */
+#define ES_AI_TEST_VOLUME     100     /* было 60 */     /* 0..100 */
 #define ES_AI_MIC_TEST_MS     15000  /* длительность захвата */
 #define ES_AI_MIC_LOG_MS      500    /* интервал лога RMS */
 #define ES_AI_MIC_GAIN        ES7210_MIC_GAIN_30DB
@@ -74,7 +74,7 @@ static void tone_task(void *arg)
     enum { FRAMES = 256 };
     static int32_t buf[2 * FRAMES];
     const double w = 2.0 * 3.14159265358979323846 * ES_AI_TEST_TONE_HZ / ES_AI_FS;
-    const int32_t amp = (int32_t)(2147483647.0 * 0.10);   /* ~ -20 dBFS */
+    const int32_t amp = (int32_t)(2147483647.0 * 0.50);   /* было 0.10 — теперь ~ -6 dBFS */ /* ~ -20 dBFS */
     TickType_t t0 = xTaskGetTickCount();
     double ph = 0.0;
     while ((xTaskGetTickCount() - t0) < pdMS_TO_TICKS(ES_AI_TEST_TONE_MS)) {
