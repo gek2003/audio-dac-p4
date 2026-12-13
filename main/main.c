@@ -38,6 +38,7 @@
 #include "es9039q2m_esp32p4_driver.h"
 #include "codec_manager.h"
 #include "es_ai_codec.h"
+#include "i2s_out.h"
 #include "es9039_fir.h"
 #include "sd_card.h"
 #include "web_ctrl.h"
@@ -648,6 +649,9 @@ void app_main(void)
     if (codec_find(CODEC_ROLE_MUSIC)) {
         dac_err = es9039_init(s_dac_dev, MAIN_DAC_GPIO1_PIN);
     }
+    /* [P3-ROUTE] маршрут вывода декодера: Hi-Fi DAC есть — I2S0/ES9039,
+     * нет — fallback на ES8311 (регистрация уже выполнена в es_ai_codec_init) */
+    i2s_out_hifi_present(dac_err == ESP_OK);
     if (dac_err != ESP_OK) {
         ESP_LOGW("main", "ES9039Q2M: %s — Hi-Fi тракт недоступен (внешний DAC не подключён)",
                  esp_err_to_name(dac_err));

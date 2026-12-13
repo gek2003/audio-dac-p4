@@ -21,3 +21,4 @@ sdkconfig.old
 *.log
 components/*/.component_hash
 components/*/CHECKSUMS.json
+tools/*.wav
