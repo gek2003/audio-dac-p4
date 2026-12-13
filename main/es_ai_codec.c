@@ -4,6 +4,11 @@
  *  тест: тон 440 Гц 5 с (TX) + захват микрофона 15 с с RMS в лог (RX).
  *  Пины: MCLK=GPIO13, SCLK=GPIO12, LRCK=GPIO10,
  *  DSDIN (в ES8311)=GPIO9, SDOUT (из ES7210)=GPIO11.
+ *
+ *  [P3-PA] Динамик подключён через усилитель NS4150B (U15), вход разрешения
+ *  PA_CTRL = GPIO53 (через R100; подтяжка R101 10K на AGND => после сброса
+ *  пин в 0 и усилитель заглушён). Прошивка GPIO53 не трогала — включение
+ *  добавлено здесь: 1 = работа, 0 = shutdown.
  */
 #include "es_ai_codec.h"
 
@@ -14,6 +19,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "driver/i2s_std.h"
+#include "driver/gpio.h"
 #include "es8311.h"
 #include "es7210.h"
 
@@ -26,6 +32,8 @@ static const char *TAG = "es_ai";
 #define ES_AI_RX_PIN    GPIO_NUM_11   /* <- ES7210 SDOUT */
 #define ES_AI_FS        48000
 #define ES_AI_MCLK_HZ   (256u * ES_AI_FS)   /* 12.288 МГц */
+
+#define ES_AI_PA_CTRL_PIN  GPIO_NUM_53   /* NS4150B: 1 = работа, 0 = shutdown */
 
 #define ES_AI_BOOT_TEST       1      /* 0 — отключить оба теста при старте */
 #define ES_AI_TEST_TONE_MS    5000
@@ -47,6 +55,19 @@ typedef struct {
 
 static es_ai_ctx_t s_ai = {0};
 
+/* [P3-PA] --- Усилитель NS4150B на динамик: включение по PA_CTRL (GPIO53) --- */
+static esp_err_t pa_amp_enable(bool on)
+{
+    ESP_RETURN_ON_ERROR(gpio_reset_pin(ES_AI_PA_CTRL_PIN), TAG, "pa reset");
+    ESP_RETURN_ON_ERROR(gpio_set_direction(ES_AI_PA_CTRL_PIN, GPIO_MODE_OUTPUT),
+                        TAG, "pa dir");
+    ESP_RETURN_ON_ERROR(gpio_set_level(ES_AI_PA_CTRL_PIN, on ? 1 : 0),
+                        TAG, "pa level");
+    ESP_LOGI(TAG, "PA NS4150B: CTRL(GPIO53)=%d (%s)",
+             on ? 1 : 0, on ? "работа" : "shutdown");
+    return ESP_OK;
+}
+
 /* --- Тест TX: тон 440 Гц 5 с, потом тишина (auto_clear) и mute --- */
 static void tone_task(void *arg)
 {
@@ -65,6 +86,9 @@ static void tone_task(void *arg)
         if (i2s_channel_write(s_ai.tx, buf, sizeof(buf), &written, -1) != ESP_OK) break;
     }
     (void)es8311_voice_mute(s_ai.dev, true);
+    /* [P3-PA] Усилитель остаётся включённым после теста: путь
+     * декодер -> ES8311 -> NS4150B заведём следующим шагом; щелчка нет —
+     * кодек в mute, громкость не меняется. */
     ESP_LOGI(TAG, "Проверочный тон завершён, ES8311 заглушен");
     vTaskDelete(NULL);
 }
@@ -156,6 +180,9 @@ esp_err_t es_ai_codec_init(i2c_master_bus_handle_t bus)
         ESP_RETURN_ON_ERROR(es8311_voice_volume_set(s_ai.dev, ES_AI_TEST_VOLUME, NULL),
                             TAG, "volume");
         ESP_RETURN_ON_ERROR(es8311_voice_mute(s_ai.dev, false), TAG, "unmute");
+        /* [P3-PA] Включаем усилитель ПОСЛЕ unmute кодека: на момент подачи
+         * CTRL=1 на выходе тишина, щелчка включения не будет. */
+        ESP_RETURN_ON_ERROR(pa_amp_enable(true), TAG, "pa enable");
         ESP_LOGI(TAG, "ES8311 @0x%02X: init OK (FS=%u, MCLK=%lu Гц, GPIO13/12/10/9)",
                  s_ai.addr, ES_AI_FS, (unsigned long)ES_AI_MCLK_HZ);
     }
