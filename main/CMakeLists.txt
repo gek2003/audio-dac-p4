@@ -86,6 +86,7 @@ idf_component_register(
         esp_ringbuf
         esp_timer
         esp_wifi                    # esp_wifi_remote (ESP-Hosted, ESP32-C6)
+        efuse                       # esp_efuse.h (dlna_renderer.c: фолбэк MAC)
         esp_netif
         esp_event
         nvs_flash
