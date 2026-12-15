@@ -77,6 +77,56 @@ static const char *TAG = "decoder";
 
 #include "i2s_out.h"
 
+
+/* ====================== [P2-19] Xing/Info/VBRI-сканер ======================
+ * MP3 VBR: заголовки Xing/Info (первый кадр: FRAMES/BYTES/TOC) и VBRI
+ * (Fraunhofer) дают точную длительность и таблицу для seek. Сканируем голову
+ * файла: ID3v2 пропускаем без накопления, затем до 8 КБ под пробу тега.
+ * Состояние живёт внутри decoder_ctx_t (head 8 КБ) — без heap. */
+
+typedef struct {
+    /* вход */
+    bool        enabled;        /* сканер активен (MP3-файл, не радио) */
+    bool        restored;       /* состояние восстановлено из снапшота */
+    /* ID3v2 */
+    uint8_t     id3_state;      /* 0 нет данных, 1 идёт пропуск ID3v2,
+                                   2 ID3v2 нет, 3 ID3v2 пропущен */
+    uint8_t     id3_hdr[16];    /* мини-буфер заголовка ID3v2 (10 байт) */
+    uint8_t     id3_have;
+    uint32_t    id3_left;       /* байт тела ID3v2 осталось пропустить */
+    uint32_t    id3_skipped;    /* всего пропущено (для data_off) */
+    bool        id3_flushed;    /* префикс-буфер отдан в head */
+    /* найденный тег */
+    int         kind;           /* 0 нет, 1 Xing/Info, 2 VBRI */
+    bool        info_flag;      /* тег Info (CBR) */
+    uint32_t    fs;             /* sample rate кадра с тегом */
+    uint32_t    spf;            /* samples per frame */
+    uint32_t    frames;         /* frames из тега */
+    uint32_t    tbytes;         /* bytes из тега */
+    uint32_t    data_off;       /* офсет первого аудио-кадра от начала файла */
+    uint32_t    first_len;      /* длина кадра с тегом */
+    bool        toc_ok;         /* таблица валидна */
+    uint8_t     toc[100];       /* Xing: позиции, 0..255 */
+    /* VBRI */
+    uint16_t    vbr[64];        /* записи, нормализованы в 0..255 */
+    uint8_t     vbr_cnt;
+    uint8_t     vbr_fpe;        /* frames per entry */
+    uint32_t    vbr_scale;      /* делитель записи (0 => 1) */
+    /* конвейер */
+    bool        tag_pending;    /* тег разобран, ждём вторую синхронизацию */
+    bool        done;           /* сканирование завершено */
+    uint32_t    head_len;       /* байт в буфере головы */
+    uint32_t    scan;           /* позиция разбора в head */
+    uint8_t     head[8192];     /* буфер головы (статически в контексте) */
+} xing_scan_t;
+
+int         mp3_hdr_parse(const uint8_t *p, uint32_t *fs, uint32_t *spf, uint32_t *len);
+void        mp3_xing_init(xing_scan_t *x, bool enabled);
+void        mp3_xing_feed(xing_scan_t *x, const uint8_t *data, size_t len);
+void        mp3_xing_finish(xing_scan_t *x);
+uint32_t    mp3_xing_total_ms(const xing_scan_t *x);
+uint64_t    mp3_xing_seek_offset(const xing_scan_t *x, uint32_t ms);
+
 typedef struct {
     char                       url[512];
     bool                       is_stream;
@@ -94,6 +144,7 @@ typedef struct {
     uint32_t                   pcm_buf_size;
     uint8_t                   *acc_buf;      /* [P3-EOS] накопитель входа (carry+чанк) */
     size_t                     carry_len;    /* [P3-EOS] необработанный хвост входа */
+    xing_scan_t                xing;         /* [P2-19] Xing/Info/VBRI-сканер */
     uint32_t                   current_fs;
     uint8_t                    current_bits;
     uint8_t                    current_channel;
@@ -145,6 +196,400 @@ static esp_audio_simple_dec_type_t detect_type(const char *url, decoder_type_t o
     }
     /* Радиопоток без расширения: типичный Icecast — MP3 */
     return ESP_AUDIO_SIMPLE_DEC_TYPE_MP3;
+}
+
+
+
+/* ====================== [P2-19] Xing/Info/VBRI-сканер ====================== */
+
+static const uint16_t mp3_br_l3_m1[15] =   /* MPEG1 Layer III, кбит/с */
+    {0,32,40,48,56,64,80,96,112,128,160,192,224,256,320};
+static const uint16_t mp3_br_l3_m2[15] =   /* MPEG2/2.5 Layer III, кбит/с */
+    {0,8,16,24,32,40,48,56,64,80,96,112,128,144,160};
+static const uint16_t mp3_fs_tab[3] = {44100, 48000, 32000};
+static const uint16_t mp3_fs_tab2[3] = {22050, 24000, 16000};
+
+int mp3_hdr_parse(const uint8_t *p, uint32_t *fs, uint32_t *spf, uint32_t *len)
+{
+    if (p[0] != 0xFF || (p[1] & 0xE0) != 0xE0) return -1;
+    int version = (p[1] >> 3) & 3;      /* 0 = 2.5, 1 = resv, 2 = 2, 3 = 1 */
+    int layer   = (p[1] >> 1) & 3;      /* 1 = Layer III */
+    if (version == 1 || layer != 1) return -1;
+    int bidx = (p[2] >> 4) & 15;
+    int sfi  = (p[2] >> 2) & 3;
+    if (bidx == 0 || bidx == 15 || sfi == 3) return -1;
+    int pad = (p[2] >> 1) & 1;
+    /* [FIX6] локальная spf конфликтовала с параметром uint32_t *spf —
+     * не компилировалось; переименована в spf_val */
+    uint32_t br, f, spf_val;
+    if (version == 3) {
+        br = (uint32_t)mp3_br_l3_m1[bidx] * 1000;
+        f  = mp3_fs_tab[sfi];
+        spf_val = 1152;
+    } else {
+        br = (uint32_t)mp3_br_l3_m2[bidx] * 1000;
+        f  = (version == 2) ? mp3_fs_tab2[sfi] : (mp3_fs_tab2[sfi] / 2);
+        spf_val = 576;
+    }
+    uint32_t l = ((version == 3) ? (144u * br) / f : (72u * br) / f) + pad;
+    if (fs)   *fs  = f;
+    if (spf)  *spf = spf_val;
+    if (len)  *len = l;
+    return version;                     /* 3 = MPEG1, 2 = MPEG2, 0 = MPEG2.5 */
+}
+
+static uint32_t rd_be32(const uint8_t *p)
+{
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+           ((uint32_t)p[2] << 8)  |  (uint32_t)p[3];
+}
+
+static uint32_t rd_be16(const uint8_t *p)
+{
+    return ((uint32_t)p[0] << 8) | (uint32_t)p[1];
+}
+
+/* Xing/Info: "Xing"(4) flags(4) [frames(4)] [bytes(4)] [toc(100)] [quality(4)] */
+static int xing_tag_parse(xing_scan_t *x, const uint8_t *p, uint32_t avail)
+{
+    if (avail < 8) return -1;
+    uint32_t flags = rd_be32(p + 4);
+    uint32_t off = 8;
+    if (flags & 1) {
+        if (avail < off + 4) return -1;
+        x->frames = rd_be32(p + off); off += 4;
+    }
+    if (flags & 2) {
+        if (avail < off + 4) return -1;
+        x->tbytes = rd_be32(p + off); off += 4;
+    }
+    if (flags & 4) {
+        if (avail < off + 100) return -1;
+        memcpy(x->toc, p + off, 100);
+        x->toc_ok = true;
+        off += 100;
+    }
+    return 0;
+}
+
+/* VBRI после "VBRI"(4): version(2) delay(2) quality(2) bytes(4) frames(4)
+ * entries(2) scale(2) esize(2) fpe(2) toc(entries*esize). */
+static int vbri_tag_parse(xing_scan_t *x, const uint8_t *p, uint32_t avail)
+{
+    if (avail < 22) return -1;
+    x->tbytes = rd_be32(p + 6);
+    x->frames = rd_be32(p + 10);
+    uint32_t entries = rd_be16(p + 14);
+    uint32_t scale   = rd_be16(p + 16);
+    uint32_t esize   = rd_be16(p + 18);
+    uint32_t fpe     = rd_be16(p + 20);
+    if (entries == 0 || entries > 64 || esize == 0 || esize > 4) return -1;
+    if (scale == 0) scale = 1;
+    if (avail < 22 + entries * esize) return -1;
+    x->vbr_cnt  = (uint8_t)entries;
+    x->vbr_fpe  = (uint8_t)(fpe ? fpe : 1);
+    x->vbr_scale = scale;
+    const uint8_t *t = p + 22;
+    for (uint32_t i = 0; i < entries; i++) {
+        uint32_t v = 0;
+        for (uint32_t b = 0; b < esize; b++) v = (v << 8) | t[i * esize + b];
+        /* [FIX3] запись VBRI — байтовый офсет entry*scale (спецификация
+         * Fraunhofer), а не доля 0..255; старый >>8 давал мусор при любом
+         * scale != tbytes/256. Нормализуем в долю файла через tbytes */
+        uint64_t off_bytes = (uint64_t)v * scale;
+        if (x->tbytes > 0) {
+            v = (uint32_t)((off_bytes * 256) / x->tbytes);
+            if (v > 256) v = 256;
+        } else {
+            v = (off_bytes > 256) ? 256 : (uint32_t)off_bytes;
+        }
+        x->vbr[i] = (uint16_t)v;
+    }
+    x->toc_ok = true;
+    return 0;
+}
+
+void mp3_xing_init(xing_scan_t *x, bool enabled)
+{
+    memset(x, 0, sizeof(*x));
+    x->enabled = enabled;
+}
+
+static void xing_head_push(xing_scan_t *x, const uint8_t *data, size_t len)
+{
+    size_t space = sizeof(x->head) - x->head_len;
+    size_t cp = (len < space) ? len : space;
+    memcpy(x->head + x->head_len, data, cp);
+    x->head_len += (uint32_t)cp;
+}
+
+void mp3_xing_feed(xing_scan_t *x, const uint8_t *data, size_t len)
+{
+    if (!x->enabled || x->done) return;
+    const uint8_t *p = data;
+    size_t n = len;
+
+    /* --- ID3v2: заголовок копим в мини-буфере, тело пропускаем без накопления --- */
+    if (x->id3_state == 0) {
+        while (x->id3_have < 10 && n > 0) { x->id3_hdr[x->id3_have++] = *p++; n--; }
+        if (x->id3_have < 10) return;
+        if (x->id3_hdr[0] == 'I' && x->id3_hdr[1] == 'D' && x->id3_hdr[2] == '3') {
+            uint32_t sz = ((uint32_t)(x->id3_hdr[6] & 0x7F) << 21)
+                        | ((uint32_t)(x->id3_hdr[7] & 0x7F) << 14)
+                        | ((uint32_t)(x->id3_hdr[8] & 0x7F) << 7)
+                        |  (uint32_t)(x->id3_hdr[9] & 0x7F);
+            /* [FIX4] sz — тело после 10-байтного заголовка: эти 10 байт уже
+             * съедены в id3_hdr и в skipped не входили; старый код пропускал
+             * их второй раз, data_off уходил на 10 байт вперёд */
+            x->id3_skipped += 10;
+            x->id3_left = sz;
+            x->id3_state = 1;
+        } else {
+            x->id3_state = 2;
+        }
+    }
+    if (x->id3_state == 1) {
+        while (x->id3_left > 0 && n > 0) {
+            size_t skip = (n < x->id3_left) ? n : x->id3_left;
+            p += skip; n -= skip; x->id3_left -= skip; x->id3_skipped += skip;
+        }
+        if (x->id3_left > 0) return;
+        x->id3_state = 3;
+    }
+    if (x->id3_state == 2 && !x->id3_flushed && x->id3_have > 0) {
+        xing_head_push(x, x->id3_hdr, x->id3_have);
+        x->id3_flushed = true;
+    }
+
+    /* [FIX1] аудио-байты подаём в голову сканера: раньше единственный
+     * xing_head_push был для ID3-хедера, в head попадали только 10 байт,
+     * и сканер не находил ни первого кадра, ни тега — при любом фиде */
+    if (n > 0 && x->head_len < sizeof(x->head)) {
+        size_t cp = sizeof(x->head) - x->head_len;
+        if (n < cp) cp = n;
+        memcpy(x->head + x->head_len, p, cp);
+        x->head_len += (uint32_t)cp;
+    }
+
+    for (;;) {
+        if (!x->tag_pending) {
+            /* фаза 1: ищем кадр с тегом */
+            int found = 0;
+            uint32_t flen = 0, ffs = 0, fspf = 0;
+            while (x->scan + 4 <= x->head_len) {
+                if (mp3_hdr_parse(x->head + x->scan, &ffs, &fspf, &flen) >= 0) {
+                    found = 1;
+                    break;
+                }
+                x->scan++;
+            }
+            if (!found) {
+                if (x->head_len >= sizeof(x->head)) x->done = true;
+                return;
+            }
+            /* офсет тега внутри кадра: 4 hdr + CRC + side info */
+            uint32_t toff = 4;
+            if ((x->head[x->scan + 1] & 1) == 0) toff += 2;      /* protection=0 => CRC */
+            if (((x->head[x->scan + 1] >> 3) & 3) == 3)          /* MPEG1 */
+                toff += (((x->head[x->scan + 3] >> 6) & 3) == 3) ? 17 : 32;
+            else                                                 /* MPEG2/2.5 */
+                toff += (((x->head[x->scan + 3] >> 6) & 3) == 3) ? 9 : 17;
+
+            uint32_t tag_pos = x->scan + toff;
+            if (x->head_len < tag_pos + 4) {
+                if (x->head_len >= sizeof(x->head)) { x->kind = 0; x->done = true; return; }
+                return;
+            }
+            const uint8_t *tp = x->head + tag_pos;
+            uint32_t avail = x->head_len - tag_pos;
+            x->fs = ffs;
+            x->spf = fspf;
+            x->first_len = flen;
+            x->data_off = x->id3_skipped + x->scan;
+            /* [FIX5] голову сканера пополняют читаемые куски: если тег пришёл
+             * половиной (кусочная подача), ждать остатка, а не отбрасывать кадр.
+             * Reject — только когда голова полна (8192) и тег реально битый.
+             * Один и тот же кадр может разбираться повторно — все присвоения
+             * (fs/spf/first_len/data_off) идемпотентны. */
+            int k = 1;
+            int need_more = 0;
+            if (memcmp(tp, "Xing", 4) == 0 || memcmp(tp, "Info", 4) == 0) {
+                x->kind = 1;
+                x->info_flag = (tp[1] == 'n');   /* "Xing" -> i, "Info" -> n */
+                if (avail < 8) {
+                    need_more = 1;               /* флаги ещё не дочитаны */
+                } else {
+                    uint32_t flags = rd_be32(tp + 4);
+                    uint32_t need = 8 + ((flags & 1) ? 4u : 0u)
+                                      + ((flags & 2) ? 4u : 0u)
+                                      + ((flags & 4) ? 104u : 0u);
+                    if (avail < need) {
+                        need_more = 1;           /* ждём остаток тега */
+                    } else {
+                        k = xing_tag_parse(x, tp, avail);
+                    }
+                }
+            } else if (x->head_len >= x->scan + 40 &&
+                       memcmp(x->head + x->scan + 36, "VBRI", 4) == 0) {
+                /* [FIX2] VBRI по спецификации Fraunhofer лежит на фиксированных
+                 * 36 байтах от начала заголовка кадра, а не после side info —
+                 * на MPEG1-mono старая проба в принципе не находила тег */
+                if (x->head_len < x->scan + 62) {
+                    need_more = 1;               /* шапка VBRI не дочитана */
+                } else {
+                    uint32_t entries = rd_be16(x->head + x->scan + 54);
+                    uint32_t esize   = rd_be16(x->head + x->scan + 58);
+                    if (entries == 0 || entries > 64 || esize == 0 || esize > 4) {
+                        x->kind = 0; x->done = true; return;
+                    }
+                    if (x->head_len < x->scan + 62 + entries * esize) {
+                        need_more = 1;           /* таблица VBRI не дочитана */
+                    } else {
+                        x->kind = 2;
+                        k = vbri_tag_parse(x, x->head + x->scan + 40,
+                                           x->head_len - (x->scan + 40));
+                    }
+                }
+            } else if (x->head_len < x->scan + 40) {
+                need_more = 1;                   /* VBRI-проба (36) ещё не читаема */
+            }
+            if (need_more) {
+                if (x->head_len >= sizeof(x->head)) { x->kind = 0; x->done = true; return; }
+                return;
+            }
+            if (k != 0) { x->kind = 0; x->done = true; return; }
+            if (x->kind == 0) { x->done = true; return; }   /* тега в первом кадре нет */
+            x->tag_pending = true;
+            continue;
+        }
+
+        /* фаза 2: подтверждение второй синхронизацией (тот же fs/spf) */
+        uint32_t npos = x->scan + x->first_len;
+        if (x->head_len < npos + 4) return;
+        uint32_t fs2 = 0, spf2 = 0, len2 = 0;
+        if (mp3_hdr_parse(x->head + npos, &fs2, &spf2, &len2) >= 0 &&
+            fs2 == x->fs && spf2 == x->spf) {
+            x->done = true;
+            return;
+        }
+        /* ложная синхронизация: тег не принимаем */
+        x->kind = 0;
+        x->frames = 0;
+        x->tbytes = 0;
+        x->toc_ok = false;
+        x->done = true;
+        return;
+    }
+}
+
+void mp3_xing_finish(xing_scan_t *x)
+{
+    if (!x->enabled || x->done) return;
+    /* EOS: тег без второй синхронизации принимаем как есть — у коротких файлов
+     * второй кадр может не уместиться в голову 8 КБ */
+    x->done = true;
+}
+
+uint32_t mp3_xing_total_ms(const xing_scan_t *x)
+{
+    if (x->fs == 0 || x->frames == 0) return 0;
+    return (uint32_t)(((uint64_t)x->frames * x->spf * 1000) / x->fs);
+}
+
+uint64_t mp3_xing_seek_offset(const xing_scan_t *x, uint32_t ms)
+{
+    uint64_t total = mp3_xing_total_ms(x);
+    if (total == 0 || x->tbytes == 0) return 0;
+    if (ms > total) ms = (uint32_t)total;
+    uint64_t frac_x256 = ((uint64_t)ms * 256) / total;   /* 0..256 */
+
+    if (x->kind == 2 && x->vbr_cnt > 0) {
+        /* VBRI: таблица записей с якорем (0,0) */
+        uint32_t n = x->vbr_cnt;
+        uint64_t t = (uint64_t)n * frac_x256;            /* 0..n*256 */
+        uint32_t i = (uint32_t)(t / 256);
+        uint32_t rem = (uint32_t)(t - (uint64_t)i * 256);
+        if (i >= n) { i = n - 1; rem = 256; }
+        uint32_t a = x->vbr[i];
+        uint32_t b = (i + 1 < n) ? x->vbr[i + 1] : 256;
+        uint32_t v = a + ((b - a) * rem) / 256;
+        return x->data_off + ((uint64_t)x->tbytes * v) / 256;
+    }
+    if (x->toc_ok) {
+        uint64_t th = frac_x256 * 100;                   /* 0..25600 */
+        uint32_t idx = (uint32_t)(th / 256);
+        uint32_t rem = (uint32_t)(th - idx * 256);
+        if (idx >= 99) { idx = 99; rem = 256; }
+        uint32_t a = x->toc[idx];
+        uint32_t b = (idx < 99) ? x->toc[idx + 1] : 256;
+        uint32_t v = a + ((b - a) * rem) / 256;
+        return x->data_off + ((uint64_t)x->tbytes * v) / 256;
+    }
+    /* без таблицы: интерполяция по bytes из тега */
+    return x->data_off + ((uint64_t)x->tbytes * frac_x256) / 256;
+}
+
+/* ---------------- Снапшот тега для seek-рестарта (вне s_dec) -------------- */
+
+typedef struct {
+    bool     valid;
+    int      kind;
+    bool     info_flag;
+    uint32_t fs, spf, frames, tbytes, data_off;
+    bool     toc_ok;
+    uint8_t  toc[100];
+    uint16_t vbr[64];
+    uint8_t  vbr_cnt, vbr_fpe;
+    uint32_t vbr_scale;
+    char     url[512];
+} xing_snap_t;
+
+static xing_snap_t s_xing_snap;
+
+static void xing_snap_save(const xing_scan_t *x, const char *url)
+{
+    memset(&s_xing_snap, 0, sizeof(s_xing_snap));
+    if (x->kind == 0 || x->frames == 0) return;   /* осмысленный тег — только он */
+    s_xing_snap.valid = true;
+    s_xing_snap.kind = x->kind;
+    s_xing_snap.info_flag = x->info_flag;
+    s_xing_snap.fs = x->fs;
+    s_xing_snap.spf = x->spf;
+    s_xing_snap.frames = x->frames;
+    s_xing_snap.tbytes = x->tbytes;
+    s_xing_snap.data_off = x->data_off;
+    s_xing_snap.toc_ok = x->toc_ok;
+    memcpy(s_xing_snap.toc, x->toc, 100);
+    memcpy(s_xing_snap.vbr, x->vbr, sizeof(x->vbr));
+    s_xing_snap.vbr_cnt = x->vbr_cnt;
+    s_xing_snap.vbr_fpe = x->vbr_fpe;
+    s_xing_snap.vbr_scale = x->vbr_scale;
+    snprintf(s_xing_snap.url, sizeof(s_xing_snap.url), "%s", url);
+}
+
+static bool xing_snap_restore(xing_scan_t *x, const char *url)
+{
+    bool ok = s_xing_snap.valid && url != NULL && strcmp(s_xing_snap.url, url) == 0;
+    if (ok) {
+        x->enabled = true;
+        x->restored = true;
+        x->done = true;
+        x->kind = s_xing_snap.kind;
+        x->info_flag = s_xing_snap.info_flag;
+        x->fs = s_xing_snap.fs;
+        x->spf = s_xing_snap.spf;
+        x->frames = s_xing_snap.frames;
+        x->tbytes = s_xing_snap.tbytes;
+        x->data_off = s_xing_snap.data_off;
+        x->toc_ok = s_xing_snap.toc_ok;
+        memcpy(x->toc, s_xing_snap.toc, 100);
+        memcpy(x->vbr, s_xing_snap.vbr, sizeof(x->vbr));
+        x->vbr_cnt = s_xing_snap.vbr_cnt;
+        x->vbr_fpe = s_xing_snap.vbr_fpe;
+        x->vbr_scale = s_xing_snap.vbr_scale;
+    }
+    memset(&s_xing_snap, 0, sizeof(s_xing_snap));   /* снапшот одноразовый */
+    return ok;
 }
 
 /* ---------------------- Переключение частоты ------------------------------ */
@@ -750,6 +1195,13 @@ static void decoder_task(void *arg)
     bool is_stream = http_source_is_stream();   /* радио: mute из decoder_pause */
     bool pcm_paused = false;
     bool flushed = false;                       /* [P3-EOS] EOS уже подан декодеру */
+    /* [P2-19] Xing/Info-сканер: только файлы, только MP3.
+     * decoder_start уже восстановил снапшот после seek-рестарта — не затираем. */
+    if (!is_stream && cfg.dec_type == ESP_AUDIO_SIMPLE_DEC_TYPE_MP3) {
+        if (!s_dec.xing.enabled) {
+            mp3_xing_init(&s_dec.xing, true);
+        }
+    }
 
     while (!s_dec.stop_requested) {
         /* Переход паузы: файлы — fade (как в DoP); радио не трогаем —
@@ -809,6 +1261,8 @@ static void decoder_task(void *arg)
                         .len = (uint32_t)s_dec.carry_len,
                         .eos = true,
                     };
+                    /* [P2-19] EOS: незавершённый тег принимаем как есть */
+                    mp3_xing_finish(&s_dec.xing);   /* [FIX7] закрываем скан: короткий файл без второго sync */
                     (void)decode_run(&raw, &info_known);
                     s_dec.carry_len = 0;
                     ESP_LOGI(TAG, "Входной поток завершён");
@@ -834,6 +1288,8 @@ static void decoder_task(void *arg)
         }
         memcpy(s_dec.acc_buf + feed_len, data, take);
         feed_len += take;
+        /* [P2-19] сканеру — только свежие байты (carry уже съеден) */
+        mp3_xing_feed(&s_dec.xing, data, take);
         vRingbufferReturnItem(s_dec.ring, (void *)data);
 
         esp_audio_simple_dec_raw_t raw = {
@@ -909,6 +1365,8 @@ esp_err_t decoder_start(const char *url, decoder_type_t type, bool is_stream_hin
     decoder_type_t eff_type = (type != DEC_TYPE_AUTO) ? type : s_type_default;
     memset(&s_dec, 0, sizeof(s_dec));
     snprintf(s_dec.url, sizeof(s_dec.url), "%s", url);
+    /* [P2-19] восстановление снапшота Xing-тега после seek-рестарта (сверка URL) */
+    xing_snap_restore(&s_dec.xing, s_dec.url);
     s_dec.type_override = eff_type;
     s_dec.stop_requested = false;
     s_dec.current_fs = 0;
@@ -1188,7 +1646,10 @@ void decoder_progress_ext(uint32_t *pos_ms, uint32_t *total_ms, bool *seekable)
         if (pos_ms) *pos_ms = (uint32_t)((s_dec.samples * 1000ULL) / s_dec.current_fs);
     }
     uint32_t tm = 0;
-    if (ftotal > 0) {
+    /* [P2-19] приоритет: длительность из тега Xing/Info/VBRI точнее всего */
+    if (s_dec.xing.done && s_dec.xing.frames > 0 && s_dec.xing.fs > 0) {
+        tm = mp3_xing_total_ms(&s_dec.xing);
+    } else if (ftotal > 0) {
         if (s_dec.info_bitrate > 0) {
             tm = (uint32_t)((ftotal * 8000ULL) / s_dec.info_bitrate);
         } else if (s_dec.consumed > 0) {
@@ -1212,8 +1673,9 @@ void decoder_progress_ext(uint32_t *pos_ms, uint32_t *total_ms, bool *seekable)
  *
  * Точность:
  *   - DSD: seek точный (кадры фиксированного размера, из заголовка);
- *   - MP3 CBR: ~1-2 кадра; VBR: по эмпирике bytes/sec глобально — погрешность
- *     до секунд в переменных файлах (TODO: Xing/Info header, FLAK seektable).
+ *   - MP3 CBR: ~1-2 кадра; VBR: Xing/Info/VBRI-TOC ([P2-19]) — офсет по
+ *     таблице с точностью до кадра; без тега — эмпирика bytes/sec
+ *     (погрешность до секунд в переменных файлах).
  *
  * Пауза сохраняется: если позицию меняли на паузе — вернёмся в паузу. */
 esp_err_t decoder_seek(uint32_t ms)
@@ -1249,7 +1711,10 @@ esp_err_t decoder_seek(uint32_t ms)
     uint32_t played_ms = (s_dec.current_fs > 0)
         ? (uint32_t)((s_dec.samples * 1000ULL) / s_dec.current_fs) : 0;
 
-    if (played_ms > 2000 && s_dec.consumed > 0) {
+    if (s_dec.xing.done && s_dec.xing.toc_ok) {
+        /* [P2-19] TOC Xing/VBRI: офсет с точностью до кадра */
+        offset = mp3_xing_seek_offset(&s_dec.xing, ms);
+    } else if (played_ms > 2000 && s_dec.consumed > 0) {
         /* эмпирика: сжатые байты на секунду по факту (VBR-устойчиво) */
         offset = ((uint64_t)s_dec.consumed * ms) / played_ms;
     } else if (s_dec.info_bitrate > 0) {
@@ -1267,6 +1732,8 @@ esp_err_t decoder_seek(uint32_t ms)
     snprintf(url, sizeof(url), "%s", s_dec.url);
     decoder_type_t type = s_dec.type_override;
 
+    /* [P2-19] снапшот тега: после рестарта голову не сканируем заново */
+    xing_snap_save(&s_dec.xing, url);
     ESP_LOGI(TAG, "Seek: %lu мс -> офсет %llu (%s)", (unsigned long)ms,
              (unsigned long long)offset, url);
     http_source_set_start_offset(offset);

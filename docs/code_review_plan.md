@@ -836,6 +836,7 @@ MSC, 48000 Hz (fixed)»; diag отвечает «USB: не инициализи�
 | P2-16 | i2s_out не следует за FS декодера | main/i2s_out.c, main/decoder.c | 2–3 ч | ❌ открыто (диагностика 13.12: SRC lock не получен, 48000 при I2S 44100) |
 | P2-17 | Гонка смены источника: ESP_ERR_INVALID_STATE | main.c (set_source_url), decoder.c | 1–2 ч | ❌ открыто (многократно, 13.12) |
 | P2-18 | Вывод декодера PCM: алиасинг/повтор фрейма/EOS | main/decoder.c | 2–3 ч | ✅ закрыто 13.12.2026 (вечер, железо; патч v3.12-p4r) |
+| P2-19 | MP3: Xing/Info/VBRI-сканер головы — честная длительность VBR + TOC-перемотка | main/decoder.c | 3–4 ч | ✅ закрыто 14.12.2026 (host-тест 10/10; apply_p219.py; канон 9e11046ccc) |
 | P3-1 | Пагинация /api/files и кэш плейлиста | usb_flash.c, decoder.c | 1 ч | ❌ открыто |
 | P3-2 | Спектроанализатор: латентность, FFT, затухание | main/spectrum.c + main/spectrum_fft.c | 1–2 ч | ❌ открыто |
 | P3-3 | playUrl(): показать ошибки сервера | tools/web_page.html (RODATA) | 30 мин | ❌ открыто |
