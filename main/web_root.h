@@ -57,46 +57,46 @@
     "vl').value));$('bar').addEventListener('click',e=>{const r=$('bar').getBound" \
     "ingClientRect();fetch('/api/status').then(r=>r.json()).then(j=>{if(!j.seekab" \
     "le||!j.total_ms)return;const k=(e.clientX-r.left)/r.width;api('/api/seek?ms=" \
-    "'+Math.floor(k*j.total_ms)).then(tick)})})function tick(){fetch('/api/status" \
-    "').then(r=>r.json()).then(j=>{const st=j.state=='playing'?'PLAYING':j.state=" \
-    "='paused'?'PAUSED':'STOPPED';$('st').textContent=st+' | '+j.ip+' | '+j.ssid+" \
-    "' | '+j.vol_db+' dB'+(j.mute?' [MUTE]':'')+' | fs='+(j.fs||'-');if(!$('url')" \
-    ".value&&document.activeElement!==$('url')&&j.src)$('url').value=j.src;$('pp'" \
-    ").innerHTML=j.state=='playing'?'II':'&gt;';if(!scrubbing){$('vl').value=j.vo" \
-    "l_pct;$('fill').style.width=(j.total_ms?100*j.pos_ms/j.total_ms:0)+'%';$('tm" \
-    "').textContent=j.total_ms?tm(j.pos_ms)+' / '+tm(j.total_ms):'';const hpf=(ty" \
-    "peof j.hpf==='number')?j.hpf:1;$('hp0').style.background=hpf==0?'#4a7ba6':'#" \
-    "3a4148';$('hp1').style.background=hpf==1?'#4a7ba6':'#3a4148';$('hp2').style." \
-    "background=hpf==2?'#4a7ba6':'#3a4148';const dsdm=(typeof j.dsd==='number')?j" \
-    ".dsd:0;$('dsd0').style.background=dsdm==0?'#4a7ba6':'#3a4148';$('dsd1').styl" \
-    "e.background=dsdm==1?'#4a7ba6':'#3a4148';}})}setInterval(tick,2000);tick();l" \
-    "et curRoot='sd';function setRoot(r){curRoot=r;$('btsd').style.background=r==" \
-    "'sd'?'#4a7ba6':'#3a4148';$('btusb').style.background=r=='usb'?'#4a7ba6':'#3a" \
-    "4148';loadFiles('',0,false)}function loadFiles(p,off,append){curPath=p;curOf" \
-    "f=off;fetch('/api/files?root='+curRoot+(p?'&path='+encodeURIComponent(p):'')" \
-    "+'&off='+off+'&lim=100').then(r=>r.json()).then(j=>{const el=$('fl');if(!app" \
-    "end){el.innerHTML='';}if(j.err){el.innerHTML=\"<li class='dim'>\"+j.err+'</l" \
-    "i>';return}if(!append&&p){const li=document.createElement('li');li.textConte" \
-    "nt='.. (up)';li.onclick=()=>{const i=p.lastIndexOf('/');loadFiles(i>0?p.slic" \
-    "e(0,i):'',0,false)};el.appendChild(li)}if(!j.items||!j.items.length){if(!app" \
-    "end)el.innerHTML+=\"<li class='dim'>empty</li>\";return}j.items.forEach(it=>" \
-    "{const li=document.createElement('li');li.textContent=(it.dir?'[DIR] ':'')+i" \
-    "t.name;const full=p?(p.endsWith('/')?p:p+'/'+it.name):it.name;li.onclick=()=" \
-    ">it.dir?loadFiles(full,0,false):api('/api/playfile?p='+encodeURIComponent(fu" \
-    "ll)+'&root='+curRoot).then(()=>{});el.appendChild(li)})const got=off+j.items" \
-    ".length;if(j.count>got){const li=document.createElement('li');li.className='" \
-    "dim';li.textContent='... ещё '+(j.count-got);li.onclick=()=>loadFiles(curPat" \
-    "h,got,true);el.appendChild(li)}})}setRoot('sd');function loadStations(){fetc" \
-    "h('/api/stations').then(r=>r.json()).then(j=>{stations=j.items||[];const el=" \
-    "$('stl');el.innerHTML='';if(!stations.length){el.innerHTML=\"<li class='dim'" \
-    ">empty</li>\";return}stations.forEach((it,idx)=>{const li=document.createEle" \
-    "ment('li');li.textContent=it.name;li.onclick=()=>fetch('/api/station?i='+idx" \
-    ",{method:'POST'}).then(tick);el.appendChild(li)})})}loadStations();function " \
-    "otaFromUrl(){const u=$('otaurl').value.trim();if(!u)return;api('/api/ota?u='" \
-    "+encodeURIComponent(u)).then(j=>{$('otast').textContent=j.err?j.err+' '+j.ms" \
-    "g:'started';tick()})}function otaFromSd(){api('/api/ota?file=firmware.bin')." \
-    "then(j=>{$('otast').textContent=j.err?j.err+' '+j.msg:'started (firmware.bin" \
-    ")';tick()})}function otaTick(){fetch('/api/status').then(r=>r.json()).then(j" \
-    "=>{const o=j.ota||{};$('otast').textContent=o.state=='idle'?'':(o.state+' '+" \
-    "(o.pct>=0?o.pct+'% ':'')+(o.msg||''))});}setInterval(otaTick,2000);otaTick()" \
-    ";</script></body></html>"
+    "'+Math.floor(k*j.total_ms)).then(tick)})});function tick(){fetch('/api/statu" \
+    "s').then(r=>r.json()).then(j=>{const st=j.state=='playing'?'PLAYING':j.state" \
+    "=='paused'?'PAUSED':'STOPPED';$('st').textContent=st+' | '+j.ip+' | '+j.ssid" \
+    "+' | '+j.vol_db+' dB'+(j.mute?' [MUTE]':'')+' | fs='+(j.fs||'-');if(!$('url'" \
+    ").value&&document.activeElement!==$('url')&&j.src)$('url').value=j.src;$('pp" \
+    "').innerHTML=j.state=='playing'?'II':'&gt;';if(!scrubbing){$('vl').value=j.v" \
+    "ol_pct;$('fill').style.width=(j.total_ms?100*j.pos_ms/j.total_ms:0)+'%';$('t" \
+    "m').textContent=j.total_ms?tm(j.pos_ms)+' / '+tm(j.total_ms):'';const hpf=(t" \
+    "ypeof j.hpf==='number')?j.hpf:1;$('hp0').style.background=hpf==0?'#4a7ba6':'" \
+    "#3a4148';$('hp1').style.background=hpf==1?'#4a7ba6':'#3a4148';$('hp2').style" \
+    ".background=hpf==2?'#4a7ba6':'#3a4148';const dsdm=(typeof j.dsd==='number')?" \
+    "j.dsd:0;$('dsd0').style.background=dsdm==0?'#4a7ba6':'#3a4148';$('dsd1').sty" \
+    "le.background=dsdm==1?'#4a7ba6':'#3a4148';}})}setInterval(tick,2000);tick();" \
+    "let curRoot='sd';function setRoot(r){curRoot=r;$('btsd').style.background=r=" \
+    "='sd'?'#4a7ba6':'#3a4148';$('btusb').style.background=r=='usb'?'#4a7ba6':'#3" \
+    "a4148';loadFiles('',0,false)}function loadFiles(p,off,append){curPath=p;curO" \
+    "ff=off;fetch('/api/files?root='+curRoot+(p?'&path='+encodeURIComponent(p):''" \
+    ")+'&off='+off+'&lim=100').then(r=>r.json()).then(j=>{const el=$('fl');if(!ap" \
+    "pend){el.innerHTML='';}if(j.err){el.innerHTML=\"<li class='dim'>\"+j.err+'</" \
+    "li>';return}if(!append&&p){const li=document.createElement('li');li.textCont" \
+    "ent='.. (up)';li.onclick=()=>{const i=p.lastIndexOf('/');loadFiles(i>0?p.sli" \
+    "ce(0,i):'',0,false)};el.appendChild(li)}if(!j.items||!j.items.length){if(!ap" \
+    "pend)el.innerHTML+=\"<li class='dim'>empty</li>\";return}j.items.forEach(it=" \
+    ">{const li=document.createElement('li');li.textContent=(it.dir?'[DIR] ':'')+" \
+    "it.name;const full=p?(p.endsWith('/')?p:p+'/'+it.name):it.name;li.onclick=()" \
+    "=>it.dir?loadFiles(full,0,false):api('/api/playfile?p='+encodeURIComponent(f" \
+    "ull)+'&root='+curRoot).then(()=>{});el.appendChild(li)});const got=off+j.ite" \
+    "ms.length;if(j.count>got){const li=document.createElement('li');li.className" \
+    "='dim';li.textContent='... ещё '+(j.count-got);li.onclick=()=>loadFiles(curP" \
+    "ath,got,true);el.appendChild(li)}})}setRoot('sd');function loadStations(){fe" \
+    "tch('/api/stations').then(r=>r.json()).then(j=>{stations=j.items||[];const e" \
+    "l=$('stl');el.innerHTML='';if(!stations.length){el.innerHTML=\"<li class='di" \
+    "m'>empty</li>\";return}stations.forEach((it,idx)=>{const li=document.createE" \
+    "lement('li');li.textContent=it.name;li.onclick=()=>fetch('/api/station?i='+i" \
+    "dx,{method:'POST'}).then(tick);el.appendChild(li)})})}loadStations();functio" \
+    "n otaFromUrl(){const u=$('otaurl').value.trim();if(!u)return;api('/api/ota?u" \
+    "='+encodeURIComponent(u)).then(j=>{$('otast').textContent=j.err?j.err+' '+j." \
+    "msg:'started';tick()})}function otaFromSd(){api('/api/ota?file=firmware.bin'" \
+    ").then(j=>{$('otast').textContent=j.err?j.err+' '+j.msg:'started (firmware.b" \
+    "in)';tick()})}function otaTick(){fetch('/api/status').then(r=>r.json()).then" \
+    "(j=>{const o=j.ota||{};$('otast').textContent=o.state=='idle'?'':(o.state+' " \
+    "'+(o.pct>=0?o.pct+'% ':'')+(o.msg||''))});}setInterval(otaTick,2000);otaTick" \
+    "();</script></body></html>"
