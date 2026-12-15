@@ -68,6 +68,12 @@ typedef struct {
 static sp_t s;
 static lv_timer_t *s_timer;      /* такт отображения; гасим при пересоздании */
 
+void spectrum_teardown(void)
+{
+    if (s_timer != NULL) { lv_timer_del(s_timer); s_timer = NULL; }
+    if (s.buf  != NULL) { heap_caps_free(s.buf);  s.buf = NULL; }
+}
+
 /* ---------- цвета ---------- */
 
 static inline uint16_t rgb565(int r, int g, int b)
@@ -352,9 +358,16 @@ static void tap_cb(lv_event_t *e)
 
 void spectrum_create(lv_obj_t *parent)
 {
-    lv_display_t *d = lv_display_get_default();
-    s.w = lv_display_get_horizontal_resolution(d);
-    s.h = lv_display_get_vertical_resolution(d);
+    lv_obj_update_layout(parent);
+    s.w = lv_obj_get_content_width(parent);
+    s.h = lv_obj_get_content_height(parent);
+    if (s.w <= 0 || s.h <= 0) {
+        lv_display_t *d = lv_display_get_default();
+        s.w = lv_display_get_horizontal_resolution(d);
+        s.h = lv_display_get_vertical_resolution(d);
+    }
+    lv_obj_set_style_pad_all(parent, 0, LV_PART_MAIN);
+    lv_obj_set_scrollable(parent, false);
 
     /* повторное создание (смена языка -> ui_rebuild): гасим старый таймер
      * и освобождаем старый буфер — иначе таймер рисует в новый canvas,
@@ -383,6 +396,7 @@ void spectrum_create(lv_obj_t *parent)
     lv_obj_set_pos(s.cv, 0, 0);
     lv_obj_set_clickable(s.cv, true);
     lv_obj_add_event_cb(s.cv, tap_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_flag(s.cv, LV_OBJ_FLAG_EVENT_BUBBLE); /* тап будит кнопку «Домой» */
 
     s.mode = mode_load();
     s.nbands = (s.mode == SP_MODE_MONO) ? SP_MONO_BANDS : SP_STEREO_BANDS;

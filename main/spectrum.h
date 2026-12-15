@@ -11,6 +11,7 @@ typedef enum {
 #define SP_STEREO_BANDS  122
 #define SP_MAX_BANDS     SP_MONO_BANDS
 
+void	  spectrum_teardown(void);
 void      spectrum_create(lv_obj_t *parent);
 void      spectrum_set_mode(sp_mode_t mode);
 sp_mode_t spectrum_get_mode(void);

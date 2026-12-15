@@ -57,6 +57,7 @@ idf_component_register(
         "ui.c"
         "ui_display.c"
         "ui_touch.c"
+        "ui_icons.c"          # плитки лаунчера
         "main.c"
         # Спектроанализатор
         spectrum.c

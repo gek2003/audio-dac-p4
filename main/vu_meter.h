@@ -12,7 +12,6 @@
 #define VU_METER_H
 
 #include "lvgl.h"
-#include "audio_pipeline.h"
 #include <stdbool.h>
 
 /* Углы в LVGL по-прежнему в единицах 0,1 градуса: DEG(90) = 900.
@@ -43,26 +42,9 @@ typedef struct {
     void *data_buffer;
 } vu_meter_t;
 
-/* ---------- Жизненный цикл ---------- */
-
-void vu_meter_create(void);
-void vu_meter_update_ui(void);
-void vu_meter_update_levels(float left, float right);
-void vu_meter_handle_click(lv_event_t *e);
-void vu_meter_tick(lv_timer_t *timer);
-void vu_meter_cleanup(void);
-void handle_errors(void);
-void on_audio_levels(float left, float right);
-
-/* Инициализация системы */
-void init_vu_meter_system(void);
-
-/* Сохранение настроек */
-void save_vu_settings(void);
-void load_vu_settings(void);
+void vu_meter_teardown(void);
 
 /* Стили */
-void init_styles(void);
 void add_glow_effect(lv_obj_t *obj);
 
 /* ---------- Стрелка ---------- */
@@ -108,5 +90,30 @@ void overload_blink_effect(lv_obj_t *obj);
 /* Быстрая вибрация стрелки вокруг текущего угла (±0,5°).
    Базовый угол читается из самого объекта. */
 void vibrate_needle(lv_obj_t *needle);
+
+/* ---------- Винтажные индикаторы (отдельный полноэкранный режим «VU») ---------- */
+
+/* Порядок стилей (переключение по тапу, хранится в NVS):
+   1 — Accuphase (A-48S/E-6000): тёмное стекло, золотисто-янтарная шкала,
+       ГОРИЗОНТАЛЬНАЯ пологая дуга, тёплая светящаяся стрелка;
+   2 — Янтарная лампа; 3 — кремовый Douk Audio. */
+typedef enum {
+    VU_THEME_ACCUPHASE = 0,
+    VU_THEME_AMBER,
+    VU_THEME_CREAM_DOUK,
+    VU_THEME_COUNT
+} vu_theme_t;
+
+/** Крупный винтажный индикатор; возвращает объект стрелки (lv_image),
+ *  совместимый с needle_set_alarm_color / overload_blink_effect. */
+lv_obj_t *create_vintage_vu_dial(lv_obj_t *parent, const char *ch_label,
+                                 int32_t x, int32_t y, int32_t w, int32_t h);
+
+/** Угол стрелки в градусах: -33.0 (левый упор) .. +33.0 (правый упор). */
+void set_vintage_needle_angle(lv_obj_t *needle, float angle_deg);
+
+/** Переключение стиля (с сохранением в NVS) и чтение текущего. */
+void vu_set_theme(vu_theme_t theme);
+vu_theme_t vu_get_theme(void);
 
 #endif /* VU_METER_H */

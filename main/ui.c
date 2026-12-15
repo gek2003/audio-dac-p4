@@ -23,6 +23,7 @@
 #include "esp_lvgl_port.h"
 #include "esp_log.h"
 #include "esp_check.h"
+#include "esp_timer.h"
 
 #include "ui_display.h"
 #include "ui_touch.h"
@@ -36,6 +37,7 @@
 #include "driver/jpeg_decode.h"        /* аппаратный JPEG-декодер P4 (esp_driver_jpeg) */
 #include "spectrum.h"
 #include "vu_meter.h"
+#include "ui_icons.h"               /* плитки лаунчера: 9 иконок ARGB8888 88x88 */
 
 #include <dirent.h>
 #include <sys/stat.h>
@@ -62,7 +64,7 @@ enum {
     STR_PLAYING, STR_USB_HOST, STR_UP, STR_PLAYLIST_OPEN, STR_TRACK,
     STR_RADIO, STR_ST_NAME, STR_ST_ADD, STR_ST_EMPTY, STR_ST_NOTHTTP,
     STR_SCAN, STR_SCANNING, STR_HIDDEN, STR_BL_TIMEOUT,
-    STR_STANDBY, STR_STANDBY_PLAYING, STR_SPECTRUM, STR_COUNT
+    STR_STANDBY, STR_STANDBY_PLAYING, STR_SPECTRUM, STR_VU, STR_MENU, STR_NIGHT, STR_COUNT
 } str_id_t;
 
 static const char *const S[STR_COUNT][2] = {
@@ -107,7 +109,10 @@ static const char *const S[STR_COUNT][2] = {
     [STR_STANDBY]   = { "Standby (screen + Wi-Fi)", "Спящий режим (экран + Wi-Fi)" },
     [STR_STANDBY_PLAYING] = { "Wi-Fi stays on while radio is playing",
                               "Радио играет — Wi-Fi не выключаем" },
-    [STR_SPECTRUM]  = { "Spectrum", "Спектр"},
+    [STR_SPECTRUM] = { "Spectrum", "Спектр" },
+    [STR_VU]       = { "VU",       "VU" },
+    [STR_MENU]     = { "Menu",     "Меню" },
+    [STR_NIGHT]    = { "Night tint", "Ночной режим" },
 };
 
 static ui_lang_t s_lang = UI_LANG_RU;
@@ -206,6 +211,11 @@ static lv_obj_t *s_bl_to_dd;
 static uint32_t s_standby_timeout_ms;   /* 0 = никогда */
 static bool s_standby;
 static lv_obj_t *s_standby_dd;
+
+/* Ночной режим: тёмная подложка поверх всего UI (слои LVGL), хранение в NVS */
+static int      s_night_idx;                             /* 0=выкл, 1=40%, 2=60%, 3=80% */
+static const uint8_t s_night_opa[4] = { 0, 102, 153, 204 };  /* непрозрачность слоя */
+static lv_obj_t *s_night_shade, *s_night_dd;
 
 /* вкладка «Файлы»: браузер SD-карты */
 static lv_obj_t *s_files_list, *s_files_title, *s_files_play_lbl;
@@ -421,6 +431,38 @@ static void standby_save(int idx)
             s_standby = false;
             s_screen_off = false;
         }
+    }
+}
+
+static void night_apply(void)
+{
+    if (s_night_shade) {
+        lv_obj_set_hidden(s_night_shade, s_night_idx == 0);
+        if (s_night_idx > 0)
+            lv_obj_set_style_bg_opa(s_night_shade, s_night_opa[s_night_idx], 0);
+    }
+}
+
+static void night_save(int idx)
+{
+    s_night_idx = idx;
+    nvs_handle_t h;
+    if (nvs_open("dac", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_u8(h, "night_idx", (uint8_t)idx);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+    night_apply();
+}
+
+static void night_load(void)
+{
+    s_night_idx = 0;
+    nvs_handle_t h;
+    if (nvs_open("dac", NVS_READONLY, &h) == ESP_OK) {
+        uint8_t v;
+        if (nvs_get_u8(h, "night_idx", &v) == ESP_OK && v < 4) s_night_idx = v;
+        nvs_close(h);
     }
 }
 
@@ -1256,107 +1298,49 @@ static void build_radio(lv_obj_t *c)
     radio_refresh();
 }
 
-/* --- VU-метры (вкладка «Спектр», ПОД спектроанализатором) ----------------- */
+/* --- VU-метры: отдельный полноэкранный режим (1280x720) ------------------- */
+#define VU_DIAL_W    590
+#define VU_DIAL_H    440
+#define VU_OVER_TH   0.710f
+#define VU_GAIN      3.0f
 
-#define VU_STRIP_H   180
-#define GAUGE_W      600
-#define NEEDLE_W     110
-#define NEEDLE_H     10
-#define VU_AXIS_Y    (VU_STRIP_H - 30)
-#define VU_OVER_TH   0.710f     /* порог перегрузки, ≈ -3 dBFS RMS (по сырому RMS) */
-#define VU_GAIN      3.0f      /* масштаб отображения: позиция = rms * VU_GAIN, клип по 1.0.
-                             * x3: Stop (RMS -17.5 dBFS, 0.133 raw) даёт ~40% шкалы — средняя треть,
-                             * как у механических VU; перегрузка ниже считается по сырому RMS */
-
-static lv_obj_t *s_needle_l, *s_needle_r;
+static lv_obj_t  *s_needle_l, *s_needle_r;
 static lv_timer_t *s_vu_timer;
-static float s_lvl_l, s_lvl_r;    /* цель 0..1, приходит из аудио-тракта */
-static float s_pos_l, s_pos_r;    /* текущее положение стрелки 0..1 */
-static uint32_t s_lvl_upd;        /* тик последнего ui_vu_set_levels() */
-static uint32_t s_blink_start;    /* старт последнего мерцания */
+static float s_lvl_l, s_lvl_r, s_pos_l, s_pos_r;
+static uint32_t s_blink_start;
 
-/* Спрайт стрелки: горизонтальная, смотрит ВПРАВО (0°), ARGB8888
- * (альфа обязательна: без неё не работают ни вращение, ни recolor).
- * Генерируется один раз в RAM, общий для обеих стрелок (~4,4 КБ). */
-static lv_image_dsc_t s_needle_dsc;
-static uint8_t s_needle_buf[NEEDLE_W * NEEDLE_H * 4];
+/* ---------- Ввод уровней из аудиотракта: seqlock-lite (как в spectrum.c) ----
+ * Писатель один — аудиотаск (i2s_out_write / dsd_read_pcm / vu_dsd_feed_pair),
+ * читатель — vu_tick в LVGL-такте. Двойной слот + seq-флаги, без мьютексов:
+ * аудиотаск никогда не ждёт отрисовку кадра. Время — esp_timer (безопасно
+ * из любого таска), lv_tick_get() из аудиотракта убран (п.11). */
+static struct {
+    int      wr_sel;      /* индекс последнего ГОТОВОГО слота */
+    uint32_t seq[2];      /* != 0 — слот сейчас пишется аудиотаском */
+    float    lv[2][2];    /* [слот][L, R] — сырой RMS 0..1 */
+    uint32_t ms[2];       /* момент публикации, esp_timer, мс */
+} s_vu_in;
 
-static void needle_sprite_init(void)
+static uint32_t s_lvl_upd_ms;   /* момент последнего принятого уровня, esp_timer мс */
+
+static bool vu_in_read(float *pl, float *pr, uint32_t *pms)
 {
-    uint32_t *px = (uint32_t *)s_needle_buf;
-    for (int y = 0; y < NEEDLE_H; y++) {
-        for (int x = 0; x < NEEDLE_W; x++) {
-            int cx = y - NEEDLE_H / 2;
-            int hw = 4;                                       /* половина ширины тела */
-            if (x > NEEDLE_W - 30) hw = 4 * (NEEDLE_W - x) / 30;  /* сужение к острию */
-            uint32_t a = ((cx < 0 ? -cx : cx) <= hw) ? 0xFFu : 0u;
-            px[y * NEEDLE_W + x] = (a << 24) | 0xFFFFFFu;     /* белый — перекрасим recolor'ом */
-        }
+    int sel = __atomic_load_n(&s_vu_in.wr_sel, __ATOMIC_RELAXED);
+
+    if (__atomic_load_n(&s_vu_in.seq[sel], __ATOMIC_ACQUIRE) != 0) {
+        sel = 1 - sel;                    /* активный пишется — берём предыдущий */
+        if (__atomic_load_n(&s_vu_in.seq[sel], __ATOMIC_ACQUIRE) != 0)
+            return false;                 /* оба заняты — бракуем до следующего такта */
     }
-    memset(&s_needle_dsc, 0, sizeof(s_needle_dsc));
-    s_needle_dsc.header.w  = NEEDLE_W;
-    s_needle_dsc.header.h  = NEEDLE_H;
-    s_needle_dsc.header.cf = LV_COLOR_FORMAT_ARGB8888;
-    s_needle_dsc.data      = s_needle_buf;
-    s_needle_dsc.data_size = sizeof(s_needle_buf);
-}
 
-/* lv_image_set_rotation документирован для 0..3600 — нормализуем */
-static int32_t vu_norm(int32_t a)
-{
-    a %= 3600;
-    if (a < 0) a += 3600;
-    return a;
-}
+    float l = s_vu_in.lv[sel][0], r = s_vu_in.lv[sel][1];
+    uint32_t ms = s_vu_in.ms[sel];
 
-static lv_obj_t *build_vu_gauge(lv_obj_t *parent, const char *label, lv_coord_t x)
-{
-    lv_obj_t *dial = lv_obj_create(parent);
-    lv_obj_remove_style_all(dial);
-    lv_obj_set_pos(dial, x, 0);
-    lv_obj_set_size(dial, GAUGE_W, VU_STRIP_H);
-    lv_obj_set_clickable(dial, false);
-    lv_obj_set_scrollable(dial, false);
+    if (__atomic_load_n(&s_vu_in.seq[sel], __ATOMIC_ACQUIRE) != 0)
+        return false;                     /* порвано — не используем */
 
-    int32_t ax = GAUGE_W / 2, ay = VU_AXIS_Y;    /* ось стрелки */
-
-    /* шкала: дуга -135..-45° (в LVGL-углах 225..315 через верх) */
-    lv_obj_t *arc = lv_arc_create(dial);
-    lv_obj_remove_style_all(arc);
-    lv_obj_set_size(arc, 220, 220);
-    lv_obj_set_pos(arc, ax - 110, ay - 110);
-    lv_arc_set_bg_angles(arc, 225, 315);
-    lv_obj_set_style_arc_width(arc, 5, LV_PART_MAIN);
-    lv_obj_set_style_arc_color(arc, lv_color_hex(0x404040), LV_PART_MAIN);
-    add_glow_effect(arc);                        /* свечение на шкале, не на стрелке */
-
-    lv_obj_t *lb = lv_label_create(dial);
-    lv_obj_set_style_text_font(lb, f_norm(), 0);
-    lv_label_set_text(lb, label);
-    lv_obj_align(lb, LV_ALIGN_BOTTOM_MID, 0, -4);
-
-    lv_obj_t *needle = create_needle(dial, &s_needle_dsc, ax, ay);
-    needle_set_normal_color(needle, lv_color_hex(0xE0E0E0));
-    return needle;
-}
-
-static void vu_tick(lv_timer_t *t);   /* forward: используется ниже */
-
-static void build_vu_strip(lv_obj_t *tab)
-{
-    needle_sprite_init();
-
-    lv_obj_t *strip = lv_obj_create(tab);
-    lv_obj_remove_style_all(strip);
-    lv_obj_set_size(strip, UI_W, VU_STRIP_H);
-    lv_obj_align(strip, LV_ALIGN_BOTTOM_MID, 0, 0);
-    lv_obj_set_clickable(strip, false);   /* тап уйдёт на canvas спектра */
-
-    s_needle_l = build_vu_gauge(strip, "L", 40);
-    s_needle_r = build_vu_gauge(strip, "R", UI_W / 2 + 20);
-
-    if (s_vu_timer == NULL)
-        s_vu_timer = lv_timer_create(vu_tick, 50, NULL);   /* 20 Гц */
+    *pl = l; *pr = r; *pms = ms;
+    return true;
 }
 
 static void vu_tick(lv_timer_t *t)
@@ -1364,27 +1348,27 @@ static void vu_tick(lv_timer_t *t)
     (void)t;
     uint32_t now = lv_tick_get();
 
-    /* поток остановился (пауза файлов, Native DSD) — цель гаснет к нулю,
-     * иначе стрелка навсегда зависнет на последнем уровне */
-    if (now - s_lvl_upd > 150) {
+    /* вход из аудиотракта — только через seqlock (см. s_vu_in выше) */
+    float in_l, in_r; uint32_t in_ms;
+    if (vu_in_read(&in_l, &in_r, &in_ms)) {
+        s_lvl_l = in_l;  s_lvl_r = in_r;  s_lvl_upd_ms = in_ms;
+    }
+
+    uint32_t ams = (uint32_t)(esp_timer_get_time() / 1000);
+    if (ams - s_lvl_upd_ms > 150) {        /* поток остановился — гасим к нулю */
         s_lvl_l = (s_lvl_l > 0.003f) ? s_lvl_l * 0.85f : 0.0f;
         s_lvl_r = (s_lvl_r > 0.003f) ? s_lvl_r * 0.85f : 0.0f;
     }
 
-    /* баллистика VU: быстрый подъём, медленный спад.
-     * VU_GAIN — только на отображение: сырое RMS реальной музыки (-14..-18 dBFS)
-     * без масштаба живёт у левого края шкалы. Перегрузка ниже — по сырому RMS. */
     float tl = s_lvl_l * VU_GAIN; if (tl > 1.0f) tl = 1.0f;
     float tr = s_lvl_r * VU_GAIN; if (tr > 1.0f) tr = 1.0f;
     s_pos_l += (tl - s_pos_l) * ((tl > s_pos_l) ? 0.55f : 0.36f);
     s_pos_r += (tr - s_pos_r) * ((tr > s_pos_r) ? 0.55f : 0.36f);
 
-    /* сектор шкалы -135..-45°: 0% — влево-вверх, 100% — вправо-вверх */
-    lv_image_set_rotation(s_needle_l, vu_norm(VU_DEG(-135.0f + 90.0f * s_pos_l)));
-    lv_image_set_rotation(s_needle_r, vu_norm(VU_DEG(-135.0f + 90.0f * s_pos_r)));
+    set_vintage_needle_angle(s_needle_l, -33.0f + 66.0f * s_pos_l);
+    set_vintage_needle_angle(s_needle_r, -33.0f + 66.0f * s_pos_r);
 
     bool over_l = s_lvl_l > VU_OVER_TH, over_r = s_lvl_r > VU_OVER_TH;
-    /* пока идёт мерцание — recolor не трогаем, чтобы не перебить его фазы */
     if (now - s_blink_start > 700) {
         needle_set_alarm_color(s_needle_l, over_l);
         needle_set_alarm_color(s_needle_r, over_r);
@@ -1398,26 +1382,42 @@ static void vu_tick(lv_timer_t *t)
 
 void ui_vu_set_levels(float left, float right)
 {
-    if (left  < 0) { left  = 0; }
-    if (left  > 1) { left  = 1; }
-    if (right < 0) { right = 0; }
-    if (right > 1) { right = 1; }
-    s_lvl_l = left;
-    s_lvl_r = right;
-    s_lvl_upd = lv_tick_get();
+    if (left  < 0) left  = 0;
+    if (left  > 1) left  = 1;
+    if (right < 0) right = 0;
+    if (right > 1) right = 1;
+
+    int slot = 1 - s_vu_in.wr_sel;        /* пишем в неактивный слот */
+    __atomic_store_n(&s_vu_in.seq[slot], 1, __ATOMIC_RELAXED);
+    s_vu_in.lv[slot][0] = left;
+    s_vu_in.lv[slot][1] = right;
+    s_vu_in.ms[slot]    = (uint32_t)(esp_timer_get_time() / 1000);
+    __atomic_store_n(&s_vu_in.seq[slot], 0, __ATOMIC_RELEASE);   /* публикация */
+    __atomic_store_n(&s_vu_in.wr_sel, slot, __ATOMIC_RELEASE);
 }
 
-/* гасим таймер до удаления вкладок (ui_rebuild -> lv_obj_clean) */
 static void vu_teardown(void)
 {
     if (s_vu_timer != NULL) { lv_timer_del(s_vu_timer); s_vu_timer = NULL; }
     s_needle_l = s_needle_r = NULL;
 }
 
-// Функция создания вкладки
-void build_spectrum(lv_obj_t *parent) {
+static void build_spectrum(lv_obj_t *parent)   /* спектр — на весь экран */
+{
     spectrum_create(parent);
-    build_vu_strip(parent);                         /* метры ПОСЛЕ спектроанализатора */
+}
+
+static void build_vu(lv_obj_t *parent)
+{
+    lv_obj_set_style_bg_color(parent, lv_color_hex(0x090A0C), LV_PART_MAIN);
+    lv_obj_set_style_pad_all(parent, 0, LV_PART_MAIN);
+    lv_obj_set_scrollable(parent, false);
+
+    s_needle_l = create_vintage_vu_dial(parent, "L",  35, 140, VU_DIAL_W, VU_DIAL_H);
+    s_needle_r = create_vintage_vu_dial(parent, "R", 655, 140, VU_DIAL_W, VU_DIAL_H);
+
+    if (s_vu_timer == NULL)
+        s_vu_timer = lv_timer_create(vu_tick, 50, NULL);   /* 20 Гц */
 }
 
 /* --- построение экранов -------------------------------------------------- */
@@ -1598,6 +1598,12 @@ static void on_bl_timeout_dd(lv_event_t *e)
     bl_timeout_save((int)lv_dropdown_get_selected(dd));
 }
 
+static void on_night_dd(lv_event_t *e)
+{
+    lv_obj_t *dd = lv_event_get_target(e);
+    night_save((int)lv_dropdown_get_selected(dd));
+}
+
 static void build_settings(lv_obj_t *c)
 {
     lv_obj_t *t = lv_label_create(c);
@@ -1659,6 +1665,19 @@ static void build_settings(lv_obj_t *c)
     lv_obj_align(s_standby_dd, LV_ALIGN_TOP_LEFT, 40, 372);
     lv_obj_add_event_cb(s_standby_dd, on_standby_dd, LV_EVENT_VALUE_CHANGED, NULL);
 
+    /* --- ночной режим: подложка поверх всего UI --- */
+    lv_obj_t *nt = lv_label_create(c);
+    lv_obj_set_style_text_font(nt, f_norm(), 0);
+    lv_label_set_text(nt, S[STR_NIGHT][s_lang]);
+    lv_obj_align(nt, LV_ALIGN_TOP_LEFT, 40, 422);
+
+    s_night_dd = lv_dropdown_create(c);
+    lv_dropdown_set_options(s_night_dd, "Off\n40%\n60%\n80%");
+    lv_dropdown_set_selected(s_night_dd, s_night_idx);
+    lv_obj_set_size(s_night_dd, 220, 44);
+    lv_obj_align(s_night_dd, LV_ALIGN_TOP_LEFT, 40, 458);
+    lv_obj_add_event_cb(s_night_dd, on_night_dd, LV_EVENT_VALUE_CHANGED, NULL);
+
     lv_obj_t *hint = lv_label_create(c);
     lv_obj_set_style_text_font(hint, f_norm(), 0);
     lv_obj_set_style_text_opa(hint, LV_OPA_60, 0);
@@ -1667,26 +1686,161 @@ static void build_settings(lv_obj_t *c)
     lv_obj_align(hint, LV_ALIGN_BOTTOM_LEFT, 40, -24);
 }
 
+/* --- навигация: сетка иконок 5x3 + полноэкранные режимы ------------------- */
+typedef enum {
+    PAGE_LAUNCHER, PAGE_HOME, PAGE_RADIO, PAGE_FILTERS, PAGE_DIAG,
+    PAGE_SETTINGS, PAGE_NETWORK, PAGE_FILES, PAGE_SPECTRUM, PAGE_VU,
+    PAGE_COUNT
+} ui_page_t;
+
+static ui_page_t s_cur_page = PAGE_LAUNCHER;
+static lv_obj_t  *s_home_fab = NULL;
+static lv_timer_t *s_fab_hide_timer = NULL;
+
+static void open_page(ui_page_t page) { s_cur_page = page; ui_rebuild(); }
+
+static void on_back_to_launcher(lv_event_t *e) { (void)e; open_page(PAGE_LAUNCHER); }
+static void on_tile_click(lv_event_t *e)
+{
+    open_page((ui_page_t)(intptr_t)lv_event_get_user_data(e));
+}
+
+static void fab_hide_cb(lv_timer_t *t)
+{
+    (void)t;
+    if (s_home_fab) lv_obj_set_hidden(s_home_fab, true);
+    if (s_fab_hide_timer) { lv_timer_del(s_fab_hide_timer); s_fab_hide_timer = NULL; }
+}
+
+static void on_fullscreen_touch(lv_event_t *e)
+{
+    (void)e;
+    if (!s_home_fab) return;
+    lv_obj_set_hidden(s_home_fab, false);
+    lv_obj_move_foreground(s_home_fab);
+    if (s_fab_hide_timer) lv_timer_del(s_fab_hide_timer);
+    s_fab_hide_timer = lv_timer_create(fab_hide_cb, 3000, NULL);
+}
+
+static void build_launcher(lv_obj_t *root)
+{
+    static const struct {
+        ui_page_t page; const lv_image_dsc_t *icon; int str_id;
+    } tiles[9] = {
+        { PAGE_HOME,     &ui_icon_home,     STR_HOME     },
+        { PAGE_RADIO,    &ui_icon_radio,    STR_RADIO    },
+        { PAGE_FILES,    &ui_icon_files,    STR_FILES    },
+        { PAGE_SPECTRUM, &ui_icon_spectrum, STR_SPECTRUM },
+        { PAGE_VU,       &ui_icon_vu,       STR_VU       },
+        { PAGE_FILTERS,  &ui_icon_tune,     STR_FILTERS  },
+        { PAGE_NETWORK,  &ui_icon_network,  STR_NETWORK  },
+        { PAGE_DIAG,     &ui_icon_diag,     STR_DIAG     },
+        { PAGE_SETTINGS, &ui_icon_settings, STR_SETTINGS },
+    };
+    const int cols = 5, tile_w = 210, tile_h = 180, gap_x = 24, gap_y = 26;
+    const int used_h = 3 * tile_h + 2 * gap_y;    /* три ряда */
+    const int start_x = (UI_W - (cols * tile_w + (cols - 1) * gap_x)) / 2;
+    const int start_y = (UI_H - used_h) / 2;
+
+    for (int i = 0; i < 9; i++) {
+        int r = i / cols, c = i % cols;
+        lv_obj_t *btn = lv_button_create(root);
+        lv_obj_set_size(btn, tile_w, tile_h);
+        lv_obj_set_pos(btn, start_x + c * (tile_w + gap_x),
+                             start_y + r * (tile_h + gap_y));
+        lv_obj_set_style_radius(btn, 20, 0);
+        lv_obj_set_style_bg_color(btn, lv_color_hex(0x1B222A), 0);
+        lv_obj_set_style_bg_color(btn, lv_color_hex(0x283340), LV_STATE_PRESSED);
+        lv_obj_set_style_border_width(btn, 2, 0);
+        lv_obj_set_style_border_color(btn, lv_color_hex(0x2D3846), 0);
+        lv_obj_set_style_shadow_width(btn, 18, 0);
+        lv_obj_set_style_shadow_opa(btn, LV_OPA_40, 0);
+
+        lv_obj_t *img = lv_image_create(btn);
+        lv_image_set_src(img, tiles[i].icon);
+        lv_obj_set_size(img, 88, 88);
+        lv_obj_align(img, LV_ALIGN_LEFT_MID, 14, 0);
+
+        lv_obj_t *lbl = lv_label_create(btn);
+        lv_obj_set_style_text_font(lbl, f_small(), 0);
+        lv_obj_set_style_text_color(lbl, lv_color_hex(0xEAEFF5), 0);
+        lv_label_set_text(lbl, S[tiles[i].str_id][s_lang]);
+        lv_obj_align_to(lbl, img, LV_ALIGN_OUT_RIGHT_MID, 22, 0);
+
+        lv_obj_add_event_cb(btn, on_tile_click, LV_EVENT_CLICKED,
+                            (void *)(intptr_t)tiles[i].page);
+    }
+}
+
 static void ui_rebuild(void)
 {
-    vu_teardown();   /* таймер VU — до lv_obj_clean, иначе дернёт висячие стрелки */
+    vu_teardown();
+    spectrum_teardown();
+    vu_meter_teardown();
+    if (s_fab_hide_timer) { lv_timer_del(s_fab_hide_timer); s_fab_hide_timer = NULL; }
+    s_home_fab = NULL;
+
+    /* гасим указатели виджетов неактивных экранов — допишите сюда все свои
+       статические lv_obj_t* из этого файла (s_vol_lbl, s_title_lbl, ...) */
+    s_vol_lbl = s_vol_slider = s_mute_sw = s_src_lbl = s_diag_lbl = NULL;
+    s_title_lbl = s_artist_lbl = s_pp_btn = s_pp_icon = NULL;
+    s_prev_btn = s_prev_icon = s_next_btn = s_prog_bar = s_prog_lbl = NULL;
+    s_cover_img = NULL;
+    s_files_list = s_files_title = s_files_play_lbl = NULL;
+    s_radio_list = s_radio_name_ta = NULL;
+    s_ssid_ta = s_pass_ta = s_url_ta = s_wifi_scan_btn = s_wifi_scan_lbl = s_wifi_list = NULL;
 
     lv_obj_t *root = lv_screen_active();
     lv_obj_clean(root);
     lv_obj_set_style_bg_color(root, lv_color_hex(0x101418), LV_PART_MAIN);
+    lv_obj_set_style_pad_all(root, 0, LV_PART_MAIN);
+    lv_obj_set_scrollable(root, false);
 
-    lv_obj_t *tv = lv_tabview_create(root);
-    lv_obj_set_size(tv, UI_W, UI_H);
-    lv_tabview_set_tab_bar_size(tv, 56);
+    if (s_cur_page == PAGE_LAUNCHER) { build_launcher(root); return; }
 
-    build_home(lv_tabview_add_tab(tv, S[STR_HOME][s_lang]));
-    build_radio(lv_tabview_add_tab(tv, S[STR_RADIO][s_lang]));
-    build_filters(lv_tabview_add_tab(tv, S[STR_FILTERS][s_lang]));
-    build_diag(lv_tabview_add_tab(tv, S[STR_DIAG][s_lang]));
-    build_settings(lv_tabview_add_tab(tv, S[STR_SETTINGS][s_lang]));
-    build_network(lv_tabview_add_tab(tv, S[STR_NETWORK][s_lang]));
-    build_files(lv_tabview_add_tab(tv, S[STR_FILES][s_lang]));
-    build_spectrum(lv_tabview_add_tab(tv, S[STR_SPECTRUM][s_lang]));   /* 8-я вкладка */
+    lv_obj_t *page = lv_obj_create(root);
+    lv_obj_remove_style_all(page);
+    lv_obj_set_size(page, UI_W, UI_H);
+    lv_obj_set_pos(page, 0, 0);
+    lv_obj_set_scrollable(page, false);
+
+    const bool is_fullscreen_viz = (s_cur_page == PAGE_SPECTRUM || s_cur_page == PAGE_VU);
+
+    switch (s_cur_page) {
+    case PAGE_HOME:     build_home(page);     break;
+    case PAGE_RADIO:    build_radio(page);    break;
+    case PAGE_FILTERS:  build_filters(page);  break;
+    case PAGE_DIAG:     build_diag(page);     break;
+    case PAGE_SETTINGS: build_settings(page); break;
+    case PAGE_NETWORK:  build_network(page);  break;
+    case PAGE_FILES:    build_files(page);    break;
+    case PAGE_SPECTRUM: build_spectrum(page); break;
+    case PAGE_VU:       build_vu(page);       break;
+    default: build_launcher(root); return;
+    }
+
+    s_home_fab = lv_button_create(root);
+    lv_obj_set_size(s_home_fab, is_fullscreen_viz ? 72 : 150, 52);
+    lv_obj_align(s_home_fab, LV_ALIGN_TOP_RIGHT, -20, 16);
+    lv_obj_set_style_radius(s_home_fab, 14, 0);
+    lv_obj_set_style_bg_color(s_home_fab, lv_color_hex(0x232B35), 0);
+    lv_obj_set_style_bg_opa(s_home_fab, is_fullscreen_viz ? LV_OPA_80 : LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(s_home_fab, 1, 0);
+    lv_obj_set_style_border_color(s_home_fab, lv_color_hex(0x455262), 0);
+
+    lv_obj_t *fab_lbl = lv_label_create(s_home_fab);
+    if (is_fullscreen_viz) {
+        lv_obj_set_style_text_font(fab_lbl, f_icon(), 0);
+        lv_label_set_text(fab_lbl, LV_SYMBOL_HOME);
+        lv_obj_set_hidden(s_home_fab, true);      /* чистый экран; тап покажет */
+        lv_obj_remove_event_cb(root, on_fullscreen_touch);
+        lv_obj_add_event_cb(root, on_fullscreen_touch, LV_EVENT_PRESSED, NULL);
+    } else {
+        lv_obj_set_style_text_font(fab_lbl, f_small(), 0);
+        lv_label_set_text_fmt(fab_lbl, "%s %s", LV_SYMBOL_HOME, S[STR_MENU][s_lang]);
+    }
+    lv_obj_center(fab_lbl);
+    lv_obj_add_event_cb(s_home_fab, on_back_to_launcher, LV_EVENT_CLICKED, NULL);
 }
 
 /* --- публичный API ------------------------------------------------------- */
@@ -1712,6 +1866,7 @@ esp_err_t ui_init(i2c_master_bus_handle_t bus, const ui_hooks_t *hooks)
 
     bl_timeout_load();
     standby_load();
+    night_load();
     ESP_RETURN_ON_ERROR(ui_display_init(), TAG, "display init failed");
     /* стартовый уровень: сохранённый, иначе 80% */
     int bl_pct = 80;
@@ -1754,6 +1909,17 @@ esp_err_t ui_init(i2c_master_bus_handle_t bus, const ui_hooks_t *hooks)
                           true,   /* тёмная тема под фон 0x101418 */
                           f_small());
     ui_rebuild();
+
+    /* Ночная подложка: самый верхний слой LVGL; некликабельна — тапы проходят
+     * сквозь неё к кнопкам UI. Прозрачность хранится в NVS ("night_idx"). */
+    s_night_shade = lv_layer_top();
+    lv_obj_set_size(s_night_shade, UI_W, UI_H);
+    lv_obj_set_style_bg_color(s_night_shade, lv_color_hex(0x0A1228), 0);
+    lv_obj_set_style_bg_opa(s_night_shade, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(s_night_shade, 0, 0);
+    lv_obj_set_clickable(s_night_shade, false);
+    lv_obj_set_scrollable(s_night_shade, false);
+    night_apply();
     if (!s_diag_timer_done) {
         lv_timer_create(diag_tick, 1000, NULL);
         s_diag_timer_done = true;
