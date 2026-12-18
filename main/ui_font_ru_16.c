@@ -2873,6 +2873,12 @@ static LV_ATTRIBUTE_LARGE_CONST const uint8_t glyph_bitmap[] = {
 
     /* U+2212 "−" */
     0x2, 0x2f, 0x84, 0x5b, 0xbf, 0x38
+,
+
+    /* U+221E "∞" */
+    0x0a, 0xef, 0xa0, 0x05, 0xf7, 0x28, 0x2a, 0x80, 0x7b, 0x57, 0x80, 0x0b, 0xae, 0x00, 0xdd, 0xa0,
+    0x1b, 0xb8, 0x01, 0xb7, 0x80, 0x37, 0x55, 0x81, 0xdd, 0x53, 0x4c, 0x2e, 0x82, 0xbb, 0x94, 0x00,
+    0xae, 0xe5, 0x00
 };
 
 
@@ -3260,6 +3266,8 @@ static const lv_font_fmt_txt_glyph_dsc_t glyph_dsc[] = {
     {.bitmap_index = 15427, .adv_w = 202, .box_w = 11, .box_h = 3, .ofs_x = 1, .ofs_y = 0},
     {.bitmap_index = 15444, .adv_w = 261, .box_w = 15, .box_h = 12, .ofs_x = 1, .ofs_y = 0},
     {.bitmap_index = 15516, .adv_w = 146, .box_w = 9, .box_h = 2, .ofs_x = 0, .ofs_y = 5}
+,
+    {.bitmap_index = 15522, .adv_w = 177, .box_w = 12, .box_h = 6, .ofs_x = 0, .ofs_y = 2}
 };
 
 /*---------------------
@@ -3271,7 +3279,7 @@ static const uint16_t unicode_list_1[] = {
 };
 
 static const uint16_t unicode_list_4[] = {
-    0x0, 0xfc
+    0x0, 0xfc, 0x108
 };
 
 /*Collect the unicode lists and glyph_id offsets*/
@@ -3294,8 +3302,8 @@ static const lv_font_fmt_txt_cmap_t cmaps[] =
         .unicode_list = NULL, .glyph_id_ofs_list = NULL, .list_length = 0, .type = LV_FONT_FMT_TXT_CMAP_FORMAT0_TINY
     },
     {
-        .range_start = 8470, .range_length = 253, .glyph_id_start = 377,
-        .unicode_list = unicode_list_4, .glyph_id_ofs_list = NULL, .list_length = 2, .type = LV_FONT_FMT_TXT_CMAP_SPARSE_TINY
+        .range_start = 8470, .range_length = 265, .glyph_id_start = 377,
+        .unicode_list = unicode_list_4, .glyph_id_ofs_list = NULL, .list_length = 3, .type = LV_FONT_FMT_TXT_CMAP_SPARSE_TINY
     }
 };
 
@@ -3355,6 +3363,7 @@ static const uint8_t kern_left_class_mapping[] =
     0, 0, 0, 0, 3, 0, 0, 0,
     3, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0
+, 0
 };
 
 /*Map glyph_ids to kern right classes*/
@@ -3408,6 +3417,7 @@ static const uint8_t kern_right_class_mapping[] =
     0, 0, 69, 1, 4, 0, 69, 1,
     4, 0, 0, 0, 0, 0, 0, 0,
     4, 0, 0
+, 0
 };
 
 /*Kern values between classes*/
