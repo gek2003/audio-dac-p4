@@ -14,7 +14,7 @@
 
 #define VINTAGE_NEEDLE_H  16          /* 7 px стрелка + тень */
 #define VU_PIVOT_DY       150         /* ось НИЖЕ нижней кромки рамки */
-#define VU_ARC_R          440         /* радиус дуги шкалы */
+#define VU_ARC_R          400         /* радиус дуги шкалы */
 #define VU_HALF_ARC       33.0f       /* ±33° -> пологая горизонтальная дуга */
 
 /* ---------- Состояние одной стрелки ---------- */
@@ -275,17 +275,20 @@ void vibrate_needle(lv_obj_t *needle)
 
 typedef struct {
     lv_obj_t *frame, *glow, *scale, *lbl_db, *lbl_ch, *cap, *needle;
+    int32_t w, h;              /* фактические размеры прибора (нужны темам) */
 } vintage_dial_ui_t;
 
 static vintage_dial_ui_t s_dials[2];
 static int               s_dial_count  = 0;
 static vu_theme_t        s_vu_theme    = VU_THEME_ACCUPHASE;
 static bool              s_vu_nvs_load = false;
+static lv_obj_t         *s_panel       = NULL;
 
 void vu_meter_teardown(void)
 {
     s_dial_count = 0;
     memset(&s_dials, 0, sizeof(s_dials));
+    s_panel = NULL;
 }
 
 static lv_image_dsc_t s_vin_dsc;
@@ -356,21 +359,25 @@ static void apply_dial_theme(vintage_dial_ui_t *d, vu_theme_t th)
     if (!d || !d->frame) return;
 
     struct { uint32_t frame_bg, frame_grad, border, glow, glow_sh,
-             arc, ticks, items, label, db, ch, cap, needle; } p;
+             glow_opa, glow_radius, arc, ticks, items, label, db, ch,
+             cap, needle; } p;
 
     switch (th) {
-    case VU_THEME_ACCUPHASE:  /* тёмное стекло + золото */
-        p = (typeof(p)){ 0x12100E, 0x07080A, 0x4A3B1E, 0xFFB040, 0xFF9E2C,
-                         0xE8C878, 0xC8B488, 0x9A8455, 0xF0DCA8,
-                         0xD9C08A, 0x8A7444, 0x1E1B16, 0xFFF0D4 };
+    case VU_THEME_ACCUPHASE:  /* шампань-лицо, чёрное окно, светлые цифры */
+        p = (typeof(p)){ 0xD9D2C3, 0xC6BDA9, 0xA79A82, 0x0B0B0C, 0xFFE9C4,
+                         255, 48,
+                         0xF0EDE2, 0xE8E4D8, 0xD8D2C4, 0xF5F2EA,
+                         0xF5F2EA, 0xF5F2EA, 0x9A9080, 0xF0EDE4 };
         break;
     case VU_THEME_AMBER:      /* янтарная лампа */
         p = (typeof(p)){ 0xE07E1B, 0x6B3206, 0x3A2410, 0xFFD27D, 0xFFB84D,
+                         30, LV_RADIUS_CIRCLE,
                          0x1E1208, 0x1E1208, 0x3B2410, 0x1A0F06,
                          0x1E1208, 0x3B2410, 0x2B190A, 0x140C05 };
         break;
     default:                  /* кремовый Douk Audio */
         p = (typeof(p)){ 0xF6EAD0, 0xDEC99E, 0xF08A1D, 0xFFF9EA, 0xFFE0A3,
+                         30, LV_RADIUS_CIRCLE,
                          0x2A2118, 0x2A2118, 0x5A4B3C, 0x221A12,
                          0x2A2118, 0x6E5B47, 0x332C25, 0x1A1510 };
         break;
@@ -381,9 +388,18 @@ static void apply_dial_theme(vintage_dial_ui_t *d, vu_theme_t th)
     lv_obj_set_style_border_color(d->frame, lv_color_hex(p.border), 0);
 
     lv_obj_set_style_bg_color(d->glow, lv_color_hex(p.glow), 0);
-    lv_obj_set_style_bg_opa(d->glow, 30, 0);
+    lv_obj_set_style_bg_opa(d->glow, p.glow_opa, 0);
+    lv_obj_set_style_radius(d->glow, p.glow_radius, 0);
     lv_obj_set_style_shadow_color(d->glow, lv_color_hex(p.glow_sh), 0);
     lv_obj_set_style_shadow_opa(d->glow, 55, 0);
+
+    /* окно шкалы: у Accuphase — чёрное окно почти во всю лицевую часть,
+       у остальных тем — круглое ламповое свечение */
+    if (p.glow_opa >= LV_OPA_COVER)
+        lv_obj_set_size(d->glow, (int32_t)(d->w * 0.94f), (int32_t)(d->h * 0.64f));
+    else
+        lv_obj_set_size(d->glow, (int32_t)(d->w * 0.80f), (int32_t)(d->h * 0.55f));
+    lv_obj_align(d->glow, LV_ALIGN_CENTER, 0, 20);
 
     lv_obj_set_style_arc_color(d->scale, lv_color_hex(p.arc), LV_PART_MAIN);
     lv_obj_set_style_line_color(d->scale, lv_color_hex(p.ticks), LV_PART_INDICATOR);
@@ -400,15 +416,83 @@ static void apply_dial_theme(vintage_dial_ui_t *d, vu_theme_t th)
        корректно вернёт стрелке нормальный цвет темы (см. needle_recolor). */
 }
 
+static void vu_panel_apply_theme(vu_theme_t th);
+
 void vu_set_theme(vu_theme_t theme)
 {
     if (theme >= VU_THEME_COUNT) theme = VU_THEME_ACCUPHASE;
     s_vu_theme = theme;
     for (int i = 0; i < s_dial_count; i++) apply_dial_theme(&s_dials[i], theme);
+    vu_panel_apply_theme(theme);
     vu_theme_save(theme);
 }
 
 vu_theme_t vu_get_theme(void) { vu_theme_load(); return s_vu_theme; }
+
+/* ---------- Лицевая панель в стиле Accuphase E-800S ---------- */
+
+static void vu_panel_apply_theme(vu_theme_t th)
+{
+    if (!s_panel) return;
+
+    uint32_t bg, grad, border, logo, sub;
+    switch (th) {
+    case VU_THEME_ACCUPHASE:
+        bg = 0xD8D1C2; grad = 0xC2BAA8; border = 0x9C9484;
+        logo = 0x00A0A8; sub = 0x3C382E;
+        break;
+    case VU_THEME_AMBER:
+        bg = 0x2B1A0C; grad = 0x1A0F06; border = 0x4A2E14;
+        logo = 0xFFB84D; sub = 0xC8A070;
+        break;
+    default:
+        bg = 0xF2E8D8; grad = 0xE0D4BC; border = 0xB8A88C;
+        logo = 0x8A4A18; sub = 0x5A4B3C;
+        break;
+    }
+
+    lv_obj_set_style_bg_color(s_panel, lv_color_hex(bg), 0);
+    lv_obj_set_style_bg_grad_color(s_panel, lv_color_hex(grad), 0);
+    lv_obj_set_style_border_color(s_panel, lv_color_hex(border), 0);
+
+    /* порядок детей: 0 — логотип, 1 — строка портов */
+    lv_obj_t *logo_lbl = lv_obj_get_child(s_panel, 0);
+    lv_obj_t *ports    = lv_obj_get_child(s_panel, 1);
+    if (logo_lbl) lv_obj_set_style_text_color(logo_lbl, lv_color_hex(logo), 0);
+    if (ports)    lv_obj_set_style_text_color(ports, lv_color_hex(sub), 0);
+}
+
+lv_obj_t *vu_panel_create(lv_obj_t *parent, const lv_font_t *logo_font,
+                          const lv_font_t *sub_font)
+{
+    if (s_panel) return s_panel;          /* идемпотентно: панель одна */
+
+    s_panel = lv_obj_create(parent);
+    lv_obj_set_size(s_panel, lv_pct(100), lv_pct(100));
+    lv_obj_set_pos(s_panel, 0, 0);
+    lv_obj_set_style_pad_all(s_panel, 0, 0);
+    lv_obj_set_style_border_width(s_panel, 3, 0);
+    lv_obj_set_style_radius(s_panel, 0, 0);
+    lv_obj_set_style_bg_grad_dir(s_panel, LV_GRAD_DIR_VER, 0);
+    lv_obj_set_scrollable(s_panel, false);
+    lv_obj_set_clickable(s_panel, false);
+
+    lv_obj_t *logo = lv_label_create(s_panel);
+    lv_label_set_text(logo, "Accuphase");
+    lv_obj_set_style_text_font(logo, logo_font, 0);
+    lv_obj_set_style_text_letter_space(logo, 3, 0);
+    lv_obj_align(logo, LV_ALIGN_TOP_MID, 0, 64);
+
+    lv_obj_t *ports = lv_label_create(s_panel);
+    lv_label_set_text(ports,
+        "PHONO    MC    LINE    TUNER    CD    TAPE-1    TAPE-2    PRE OUT");
+    lv_obj_set_style_text_font(ports, sub_font, 0);
+    lv_obj_set_style_text_letter_space(ports, 2, 0);
+    lv_obj_align(ports, LV_ALIGN_BOTTOM_MID, 0, -26);
+
+    vu_panel_apply_theme(s_vu_theme);
+    return s_panel;
+}
 
 static void on_dial_tap_cb(lv_event_t *e)
 {
@@ -425,6 +509,7 @@ lv_obj_t *create_vintage_vu_dial(lv_obj_t *parent, const char *ch_label,
 
     /* корпус */
     d->frame = lv_obj_create(parent);
+    d->w = w; d->h = h;
     lv_obj_set_size(d->frame, w, h);
     lv_obj_set_pos(d->frame, x, y);
     lv_obj_set_style_pad_all(d->frame, 0, 0);
@@ -459,12 +544,14 @@ lv_obj_t *create_vintage_vu_dial(lv_obj_t *parent, const char *ch_label,
     lv_scale_set_angle_range(d->scale, (int32_t)(2 * VU_HALF_ARC));
     lv_scale_set_rotation(d->scale, 270 - (int32_t)VU_HALF_ARC);
     lv_scale_set_range(d->scale, 0, 100);
-    lv_scale_set_total_tick_count(d->scale, 41);
+    lv_scale_set_total_tick_count(d->scale, 46);
     lv_scale_set_major_tick_every(d->scale, 5);
     lv_obj_set_clickable(d->scale, false);
 
+    /* 10 мажорных тиков; левый крайний пуст — глифа «∞» в шрифтах проекта
+       нет (см. README патча) */
     static const char *scale_labels[] = {
-        "50", "40", "30", "20", "10", "0", "5", "10", "+", NULL };
+        "", "50", "40", "30", "20", "10", "5", "0", "3", "+", NULL };
     lv_scale_set_text_src(d->scale, scale_labels);
 
     lv_obj_set_style_arc_width(d->scale, 3, LV_PART_MAIN);
@@ -473,9 +560,9 @@ lv_obj_t *create_vintage_vu_dial(lv_obj_t *parent, const char *ch_label,
     lv_obj_set_style_line_width(d->scale, 2, LV_PART_ITEMS);
     lv_obj_set_style_length(d->scale, 11, LV_PART_ITEMS);
 
-    /* красная зона перегрузки: от «0» и правее (62..100) */
+    /* красная зона перегрузки: ровно от «0» и правее (78..100) */
     lv_scale_section_t *red = lv_scale_add_section(d->scale);
-    lv_scale_set_section_range(d->scale, red, 62, 100);
+    lv_scale_set_section_range(d->scale, red, 78, 100);
     static lv_style_t st_arc, st_tk;
     static bool st_inited = false;
     if (!st_inited) {
@@ -491,20 +578,21 @@ lv_obj_t *create_vintage_vu_dial(lv_obj_t *parent, const char *ch_label,
     lv_scale_set_section_style_indicator(d->scale, red, &st_tk);
     lv_scale_set_section_style_items(d->scale, red, &st_tk);
 
-    /* надписи */
+    /* надписи — обе под дугой, как на E-800S:
+       «PEAK POWER LEVEL» выше, «dB» ниже */
+    (void)ch_label;
+    d->lbl_ch = lv_label_create(d->frame);
+    lv_label_set_text(d->lbl_ch, "PEAK POWER LEVEL");
+    lv_obj_align(d->lbl_ch, LV_ALIGN_CENTER, 0, 14);
+
     d->lbl_db = lv_label_create(d->frame);
-    lv_label_set_text(d->lbl_db, "DECIBELS");
+    lv_label_set_text(d->lbl_db, "dB");
     lv_obj_set_style_text_letter_space(d->lbl_db, 4, 0);
     lv_obj_align(d->lbl_db, LV_ALIGN_CENTER, 0, 46);
 
-    d->lbl_ch = lv_label_create(d->frame);
-    lv_label_set_text_fmt(d->lbl_ch, "PEAK POWER LEVEL [%s]",
-                          ch_label ? ch_label : "CH");
-    lv_obj_align(d->lbl_ch, LV_ALIGN_TOP_MID, 0, 18);
-
     /* стрелка: спрайт начинается на r_start (над рамкой), кончик за дугой */
     const int32_t r_start = VU_PIVOT_DY - 20;                       /* 130 */
-    const uint32_t len = (uint32_t)(VU_ARC_R - r_start + 30);       /* 340 */
+    const uint32_t len = (uint32_t)(VU_ARC_R - r_start + 30);       /* 300 */
     ensure_vintage_needle_sprite(len);
     d->needle = create_needle(d->frame, &s_vin_dsc, pivot_x + r_start, pivot_y);
     lv_obj_set_clickable(d->needle, false);

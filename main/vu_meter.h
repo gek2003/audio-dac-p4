@@ -94,8 +94,9 @@ void vibrate_needle(lv_obj_t *needle);
 /* ---------- Винтажные индикаторы (отдельный полноэкранный режим «VU») ---------- */
 
 /* Порядок стилей (переключение по тапу, хранится в NVS):
-   1 — Accuphase (A-48S/E-6000): тёмное стекло, золотисто-янтарная шкала,
-       ГОРИЗОНТАЛЬНАЯ пологая дуга, тёплая светящаяся стрелка;
+   1 — Accuphase (E-800S): светлая шампань-панель с бирюзовым логотипом,
+       чёрное окно прибора, белые цифры, красная зона ровно от «0»,
+       светлая стрелка, ГОРИЗОНТАЛЬНАЯ пологая дуга;
    2 — Янтарная лампа; 3 — кремовый Douk Audio. */
 typedef enum {
     VU_THEME_ACCUPHASE = 0,
@@ -108,6 +109,13 @@ typedef enum {
  *  совместимый с needle_set_alarm_color / overload_blink_effect. */
 lv_obj_t *create_vintage_vu_dial(lv_obj_t *parent, const char *ch_label,
                                  int32_t x, int32_t y, int32_t w, int32_t h);
+
+/** Лицевая панель в стиле Accuphase: шампань-фон, бирюзовый логотип
+ *  «Accuphase» сверху и строка портов снизу. Создавать ДО приборов
+ *  (панель служит фоном). Шрифты передаются из ui.c — там они static.
+ *  При смене темы панель перекрашивается вместе с приборами. */
+lv_obj_t *vu_panel_create(lv_obj_t *parent, const lv_font_t *logo_font,
+                          const lv_font_t *sub_font);
 
 /** Угол стрелки в градусах: -33.0 (левый упор) .. +33.0 (правый упор). */
 void set_vintage_needle_angle(lv_obj_t *needle, float angle_deg);

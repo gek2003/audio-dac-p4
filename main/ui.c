@@ -1299,7 +1299,7 @@ static void build_radio(lv_obj_t *c)
 }
 
 /* --- VU-метры: отдельный полноэкранный режим (1280x720) ------------------- */
-#define VU_DIAL_W    590
+#define VU_DIAL_W    505
 #define VU_DIAL_H    440
 #define VU_OVER_TH   0.710f
 #define VU_GAIN      3.0f
@@ -1413,8 +1413,12 @@ static void build_vu(lv_obj_t *parent)
     lv_obj_set_style_pad_all(parent, 0, LV_PART_MAIN);
     lv_obj_set_scrollable(parent, false);
 
+    /* лицевая панель (шампань + логотип) — фон, создаётся до приборов */
+    vu_panel_create(parent, f_big(), f_small());
+
+    /* 505 px каждый, зазор 200 px — под логотип, поля по 35 px */
     s_needle_l = create_vintage_vu_dial(parent, "L",  35, 140, VU_DIAL_W, VU_DIAL_H);
-    s_needle_r = create_vintage_vu_dial(parent, "R", 655, 140, VU_DIAL_W, VU_DIAL_H);
+    s_needle_r = create_vintage_vu_dial(parent, "R", 740, 140, VU_DIAL_W, VU_DIAL_H);
 
     if (s_vu_timer == NULL)
         s_vu_timer = lv_timer_create(vu_tick, 50, NULL);   /* 20 Гц */
@@ -1695,7 +1699,6 @@ typedef enum {
 
 static ui_page_t s_cur_page = PAGE_LAUNCHER;
 static lv_obj_t  *s_home_fab = NULL;
-static lv_timer_t *s_fab_hide_timer = NULL;
 
 static void open_page(ui_page_t page) { s_cur_page = page; ui_rebuild(); }
 
@@ -1703,23 +1706,6 @@ static void on_back_to_launcher(lv_event_t *e) { (void)e; open_page(PAGE_LAUNCHE
 static void on_tile_click(lv_event_t *e)
 {
     open_page((ui_page_t)(intptr_t)lv_event_get_user_data(e));
-}
-
-static void fab_hide_cb(lv_timer_t *t)
-{
-    (void)t;
-    if (s_home_fab) lv_obj_set_hidden(s_home_fab, true);
-    if (s_fab_hide_timer) { lv_timer_del(s_fab_hide_timer); s_fab_hide_timer = NULL; }
-}
-
-static void on_fullscreen_touch(lv_event_t *e)
-{
-    (void)e;
-    if (!s_home_fab) return;
-    lv_obj_set_hidden(s_home_fab, false);
-    lv_obj_move_foreground(s_home_fab);
-    if (s_fab_hide_timer) lv_timer_del(s_fab_hide_timer);
-    s_fab_hide_timer = lv_timer_create(fab_hide_cb, 3000, NULL);
 }
 
 static void build_launcher(lv_obj_t *root)
@@ -1756,16 +1742,26 @@ static void build_launcher(lv_obj_t *root)
         lv_obj_set_style_shadow_width(btn, 18, 0);
         lv_obj_set_style_shadow_opa(btn, LV_OPA_40, 0);
 
+        /* Иконка растягивается на всю плитку: растр остаётся 88x88,
+           флэш не тратится. COVER заполняет плитку с сохранением
+           пропорций (STRETCH искажал бы форму знака). */
         lv_obj_t *img = lv_image_create(btn);
         lv_image_set_src(img, tiles[i].icon);
-        lv_obj_set_size(img, 88, 88);
-        lv_obj_align(img, LV_ALIGN_LEFT_MID, 14, 0);
+        lv_obj_set_size(img, tile_w, tile_h);
+        lv_obj_align(img, LV_ALIGN_CENTER, 0, 0);
+        lv_image_set_inner_align(img, LV_IMAGE_ALIGN_COVER);
 
+        /* подпись — на тёмной полупрозрачной плашке по нижней кромке */
         lv_obj_t *lbl = lv_label_create(btn);
         lv_obj_set_style_text_font(lbl, f_small(), 0);
         lv_obj_set_style_text_color(lbl, lv_color_hex(0xEAEFF5), 0);
+        lv_obj_set_style_bg_color(lbl, lv_color_hex(0x000000), 0);
+        lv_obj_set_style_bg_opa(lbl, LV_OPA_60, 0);
+        lv_obj_set_style_pad_hor(lbl, 10, 0);
+        lv_obj_set_style_pad_ver(lbl, 4, 0);
+        lv_obj_set_style_radius(lbl, 8, 0);
         lv_label_set_text(lbl, S[tiles[i].str_id][s_lang]);
-        lv_obj_align_to(lbl, img, LV_ALIGN_OUT_RIGHT_MID, 22, 0);
+        lv_obj_align(lbl, LV_ALIGN_BOTTOM_MID, 0, -10);
 
         lv_obj_add_event_cb(btn, on_tile_click, LV_EVENT_CLICKED,
                             (void *)(intptr_t)tiles[i].page);
@@ -1777,7 +1773,6 @@ static void ui_rebuild(void)
     vu_teardown();
     spectrum_teardown();
     vu_meter_teardown();
-    if (s_fab_hide_timer) { lv_timer_del(s_fab_hide_timer); s_fab_hide_timer = NULL; }
     s_home_fab = NULL;
 
     /* гасим указатели виджетов неактивных экранов — допишите сюда все свои
@@ -1804,8 +1799,6 @@ static void ui_rebuild(void)
     lv_obj_set_pos(page, 0, 0);
     lv_obj_set_scrollable(page, false);
 
-    const bool is_fullscreen_viz = (s_cur_page == PAGE_SPECTRUM || s_cur_page == PAGE_VU);
-
     switch (s_cur_page) {
     case PAGE_HOME:     build_home(page);     break;
     case PAGE_RADIO:    build_radio(page);    break;
@@ -1819,26 +1812,22 @@ static void ui_rebuild(void)
     default: build_launcher(root); return;
     }
 
+    /* Кнопка «Домой» видна всегда: прежняя механика «тап покажет на 3 с»
+       не работала — события детей не всплывали до корня, а обработчик
+       вешался на root вместо page. Постоянная кнопка надёжнее и понятнее. */
     s_home_fab = lv_button_create(root);
-    lv_obj_set_size(s_home_fab, is_fullscreen_viz ? 72 : 150, 52);
+    lv_obj_set_size(s_home_fab, 150, 52);
     lv_obj_align(s_home_fab, LV_ALIGN_TOP_RIGHT, -20, 16);
     lv_obj_set_style_radius(s_home_fab, 14, 0);
     lv_obj_set_style_bg_color(s_home_fab, lv_color_hex(0x232B35), 0);
-    lv_obj_set_style_bg_opa(s_home_fab, is_fullscreen_viz ? LV_OPA_80 : LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(s_home_fab, lv_color_hex(0x324050), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(s_home_fab, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(s_home_fab, 1, 0);
     lv_obj_set_style_border_color(s_home_fab, lv_color_hex(0x455262), 0);
 
     lv_obj_t *fab_lbl = lv_label_create(s_home_fab);
-    if (is_fullscreen_viz) {
-        lv_obj_set_style_text_font(fab_lbl, f_icon(), 0);
-        lv_label_set_text(fab_lbl, LV_SYMBOL_HOME);
-        lv_obj_set_hidden(s_home_fab, true);      /* чистый экран; тап покажет */
-        lv_obj_remove_event_cb(root, on_fullscreen_touch);
-        lv_obj_add_event_cb(root, on_fullscreen_touch, LV_EVENT_PRESSED, NULL);
-    } else {
-        lv_obj_set_style_text_font(fab_lbl, f_small(), 0);
-        lv_label_set_text_fmt(fab_lbl, "%s %s", LV_SYMBOL_HOME, S[STR_MENU][s_lang]);
-    }
+    lv_obj_set_style_text_font(fab_lbl, f_small(), 0);
+    lv_label_set_text_fmt(fab_lbl, "%s %s", LV_SYMBOL_HOME, S[STR_MENU][s_lang]);
     lv_obj_center(fab_lbl);
     lv_obj_add_event_cb(s_home_fab, on_back_to_launcher, LV_EVENT_CLICKED, NULL);
 }
