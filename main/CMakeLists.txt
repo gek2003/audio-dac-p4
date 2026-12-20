@@ -75,6 +75,7 @@ idf_component_register(
         "."
         EMBED_FILES
         "assets/vu_scale_583x270.png"
+        "assets/douk_scale_524x270.png"
      REQUIRES lvgl  # <--- Имя должно совпадать с именем компонента (lvgl), а не с полным путем
         usb_device_uac
         # --- штатные компоненты IDF (короткие имена) ---
