@@ -36,8 +36,8 @@ if [ ! -d .fonttools/node_modules/lv_font_conv ]; then
 fi
 LFC=".fonttools/node_modules/lv_font_conv/lv_font_conv.js"
 
-# Латиница + кириллица + тире/минус/кавычки/№
-RANGE="0x20-0x7F,0x400-0x4FF,0x2010-0x2026,0x2116,0x2212,0xAB,0xBB"
+# Латиница + кириллица + тире/минус/кавычки/№/знак бесконечности (метка -INF шкалы VU)
+RANGE="0x20-0x7F,0x400-0x4FF,0x2010-0x2026,0x2116,0x2212,0x221E,0xAB,0xBB"
 
 gen () {
     SIZE=$1

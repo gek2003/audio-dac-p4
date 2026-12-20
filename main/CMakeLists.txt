@@ -73,7 +73,9 @@ idf_component_register(
         "\${CMAKE_SOURCE_DIR}/managed_components/lvgl__lvgl/include"
         "\${CMAKE_SOURCE_DIR}/managed_components/lvgl__lvgl/src/misc"
         "."
-    REQUIRES lvgl  # <--- Имя должно совпадать с именем компонента (lvgl), а не с полным путем
+        EMBED_FILES
+        "assets/vu_scale_583x270.png"
+     REQUIRES lvgl  # <--- Имя должно совпадать с именем компонента (lvgl), а не с полным путем
         usb_device_uac
         # --- штатные компоненты IDF (короткие имена) ---
         esp_driver_i2c              # driver/i2c_master.h
@@ -111,6 +113,8 @@ idf_component_register(
         espressif__usb_host_msc     # флешка как источник (usb_flash.c)
         espressif__usb              # usb_host стек (OTG FS)
 )
+# Suppress benign warnings in vendored / generated assets if any
+target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-unused-function)
 
 # P2-7 stage 1 (R1): our tusb_config.h / usb_descriptors.c must be picked up BEFORE
 # the esp_tinyusb component own files (see docs/USB_STAGE1_integration.md)

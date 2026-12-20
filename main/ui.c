@@ -37,6 +37,7 @@
 #include "driver/jpeg_decode.h"        /* аппаратный JPEG-декодер P4 (esp_driver_jpeg) */
 #include "spectrum.h"
 #include "vu_meter.h"
+#include "ui_icons.h"               /* плитки лаунчера: 9 иконок ARGB8888 88x88 */
 
 #include <dirent.h>
 #include <sys/stat.h>
@@ -63,7 +64,7 @@ enum {
     STR_PLAYING, STR_USB_HOST, STR_UP, STR_PLAYLIST_OPEN, STR_TRACK,
     STR_RADIO, STR_ST_NAME, STR_ST_ADD, STR_ST_EMPTY, STR_ST_NOTHTTP,
     STR_SCAN, STR_SCANNING, STR_HIDDEN, STR_BL_TIMEOUT,
-    STR_STANDBY, STR_STANDBY_PLAYING, STR_SPECTRUM, STR_VU, STR_MENU, STR_COUNT
+    STR_STANDBY, STR_STANDBY_PLAYING, STR_SPECTRUM, STR_VU, STR_MENU, STR_NIGHT, STR_COUNT
 } str_id_t;
 
 static const char *const S[STR_COUNT][2] = {
@@ -111,6 +112,7 @@ static const char *const S[STR_COUNT][2] = {
     [STR_SPECTRUM] = { "Spectrum", "Спектр" },
     [STR_VU]       = { "VU",       "VU" },
     [STR_MENU]     = { "Menu",     "Меню" },
+    [STR_NIGHT]    = { "Night tint", "Ночной режим" },
 };
 
 static ui_lang_t s_lang = UI_LANG_RU;
@@ -209,6 +211,11 @@ static lv_obj_t *s_bl_to_dd;
 static uint32_t s_standby_timeout_ms;   /* 0 = никогда */
 static bool s_standby;
 static lv_obj_t *s_standby_dd;
+
+/* Ночной режим: тёмная подложка поверх всего UI (слои LVGL), хранение в NVS */
+static int      s_night_idx;                             /* 0=выкл, 1=40%, 2=60%, 3=80% */
+static const uint8_t s_night_opa[4] = { 0, 102, 153, 204 };  /* непрозрачность слоя */
+static lv_obj_t *s_night_shade, *s_night_dd;
 
 /* вкладка «Файлы»: браузер SD-карты */
 static lv_obj_t *s_files_list, *s_files_title, *s_files_play_lbl;
@@ -424,6 +431,38 @@ static void standby_save(int idx)
             s_standby = false;
             s_screen_off = false;
         }
+    }
+}
+
+static void night_apply(void)
+{
+    if (s_night_shade) {
+        lv_obj_set_hidden(s_night_shade, s_night_idx == 0);
+        if (s_night_idx > 0)
+            lv_obj_set_style_bg_opa(s_night_shade, s_night_opa[s_night_idx], 0);
+    }
+}
+
+static void night_save(int idx)
+{
+    s_night_idx = idx;
+    nvs_handle_t h;
+    if (nvs_open("dac", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_u8(h, "night_idx", (uint8_t)idx);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+    night_apply();
+}
+
+static void night_load(void)
+{
+    s_night_idx = 0;
+    nvs_handle_t h;
+    if (nvs_open("dac", NVS_READONLY, &h) == ESP_OK) {
+        uint8_t v;
+        if (nvs_get_u8(h, "night_idx", &v) == ESP_OK && v < 4) s_night_idx = v;
+        nvs_close(h);
     }
 }
 
@@ -1559,6 +1598,12 @@ static void on_bl_timeout_dd(lv_event_t *e)
     bl_timeout_save((int)lv_dropdown_get_selected(dd));
 }
 
+static void on_night_dd(lv_event_t *e)
+{
+    lv_obj_t *dd = lv_event_get_target(e);
+    night_save((int)lv_dropdown_get_selected(dd));
+}
+
 static void build_settings(lv_obj_t *c)
 {
     lv_obj_t *t = lv_label_create(c);
@@ -1620,6 +1665,19 @@ static void build_settings(lv_obj_t *c)
     lv_obj_align(s_standby_dd, LV_ALIGN_TOP_LEFT, 40, 372);
     lv_obj_add_event_cb(s_standby_dd, on_standby_dd, LV_EVENT_VALUE_CHANGED, NULL);
 
+    /* --- ночной режим: подложка поверх всего UI --- */
+    lv_obj_t *nt = lv_label_create(c);
+    lv_obj_set_style_text_font(nt, f_norm(), 0);
+    lv_label_set_text(nt, S[STR_NIGHT][s_lang]);
+    lv_obj_align(nt, LV_ALIGN_TOP_LEFT, 40, 422);
+
+    s_night_dd = lv_dropdown_create(c);
+    lv_dropdown_set_options(s_night_dd, "Off\n40%\n60%\n80%");
+    lv_dropdown_set_selected(s_night_dd, s_night_idx);
+    lv_obj_set_size(s_night_dd, 220, 44);
+    lv_obj_align(s_night_dd, LV_ALIGN_TOP_LEFT, 40, 458);
+    lv_obj_add_event_cb(s_night_dd, on_night_dd, LV_EVENT_VALUE_CHANGED, NULL);
+
     lv_obj_t *hint = lv_label_create(c);
     lv_obj_set_style_text_font(hint, f_norm(), 0);
     lv_obj_set_style_text_opa(hint, LV_OPA_60, 0);
@@ -1667,56 +1725,70 @@ static void on_fullscreen_touch(lv_event_t *e)
 static void build_launcher(lv_obj_t *root)
 {
     static const struct {
-        ui_page_t page; const char *icon; int str_id; uint32_t accent;
+        ui_page_t page; const lv_image_dsc_t *icon; int str_id;
     } tiles[9] = {
-        { PAGE_HOME,     LV_SYMBOL_AUDIO,     STR_HOME,     0x2B7DE9 },
-        { PAGE_RADIO,    LV_SYMBOL_WIFI,      STR_RADIO,    0xE67E22 },
-        { PAGE_FILES,    LV_SYMBOL_DIRECTORY, STR_FILES,    0x27AE60 },
-        { PAGE_SPECTRUM, LV_SYMBOL_SHUFFLE,   STR_SPECTRUM, 0x8E44AD },
-        { PAGE_VU,       LV_SYMBOL_EYE_OPEN,  STR_VU,       0xD35400 },
-        { PAGE_FILTERS,  LV_SYMBOL_SETTINGS,  STR_FILTERS,  0x16A085 },
-        { PAGE_NETWORK,  LV_SYMBOL_GPS,       STR_NETWORK,  0x2980B9 },
-        { PAGE_DIAG,     LV_SYMBOL_LIST,      STR_DIAG,     0x7F8C8D },
-        { PAGE_SETTINGS, LV_SYMBOL_EDIT,      STR_SETTINGS, 0x34495E },
+        { PAGE_HOME,     &ui_icon_home,     STR_HOME     },
+        { PAGE_RADIO,    &ui_icon_radio,    STR_RADIO    },
+        { PAGE_FILES,    &ui_icon_files,    STR_FILES    },
+        { PAGE_SPECTRUM, &ui_icon_spectrum, STR_SPECTRUM },
+        { PAGE_VU,       &ui_icon_vu,       STR_VU       },
+        { PAGE_FILTERS,  &ui_icon_tune,     STR_FILTERS  },
+        { PAGE_NETWORK,  &ui_icon_network,  STR_NETWORK  },
+        { PAGE_DIAG,     &ui_icon_diag,     STR_DIAG     },
+        { PAGE_SETTINGS, &ui_icon_settings, STR_SETTINGS },
     };
-    const int cols = 5, tile_w = 210, tile_h = 180, gap_x = 24, gap_y = 26;
-    const int used_h = 3 * tile_h + 2 * gap_y;    /* три ряда */
-    const int start_x = (UI_W - (cols * tile_w + (cols - 1) * gap_x)) / 2;
-    const int start_y = (UI_H - used_h) / 2;
+    /* Сетка 5x2 (второй ряд из 4 плиток центрируется — как в AOSP Launcher3).
+       Иконка и подпись — единый вертикально центрированный блок (BubbleTextView):
+       подпись прижата сразу под значком с зазором 6 px, одна строка с "..." */
+    const int cols = 5, rows = 2, tile_w = 210, tile_h = 190, gap_x = 24, gap_y = 20;
+    const int grid_w = cols * tile_w + (cols - 1) * gap_x;
+    const int grid_h = rows * tile_h + (rows - 1) * gap_y;
+    const int start_x = (UI_W - grid_w) / 2;
+    const int start_y = (UI_H - grid_h) / 2;
 
     for (int i = 0; i < 9; i++) {
         int r = i / cols, c = i % cols;
         lv_obj_t *btn = lv_button_create(root);
         lv_obj_set_size(btn, tile_w, tile_h);
-        lv_obj_set_pos(btn, start_x + c * (tile_w + gap_x),
+        /* второй ряд неполный — центрируем, как в AOSP Launcher3 */
+        const int in_last = 9 - (rows - 1) * cols;              /* 4 плитки в последнем ряду */
+        const int shift = (r == rows - 1) ?
+                          (cols - in_last) * (tile_w + gap_x) / 2 : 0;
+        lv_obj_set_pos(btn, start_x + shift + c * (tile_w + gap_x),
                              start_y + r * (tile_h + gap_y));
         lv_obj_set_style_radius(btn, 20, 0);
-        lv_obj_set_style_bg_color(btn, lv_color_hex(0x1B222A), 0);
+        lv_obj_set_style_bg_opa(btn, LV_OPA_TRANSP, 0);          /* сливается с фоном */
         lv_obj_set_style_bg_color(btn, lv_color_hex(0x283340), LV_STATE_PRESSED);
-        lv_obj_set_style_border_width(btn, 2, 0);
+        lv_obj_set_style_bg_opa(btn, LV_OPA_70, LV_STATE_PRESSED);
+        lv_obj_set_style_border_width(btn, 0, 0);   /* окантовки нет — плитка прозрачная */
+#if 0  /* рамка и тень отключены: плитки прозрачные по краям.
+          Вернуть, если понадобится объём — замените 0 на 1 в этой строке */
         lv_obj_set_style_border_color(btn, lv_color_hex(0x2D3846), 0);
         lv_obj_set_style_shadow_width(btn, 18, 0);
         lv_obj_set_style_shadow_opa(btn, LV_OPA_40, 0);
+#endif
 
-        lv_obj_t *badge = lv_obj_create(btn);       /* цветной круг иконки */
-        lv_obj_set_size(badge, 76, 76);
-        lv_obj_align(badge, LV_ALIGN_LEFT_MID, 20, 0);
-        lv_obj_set_style_radius(badge, LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_color(badge, lv_color_hex(tiles[i].accent), 0);
-        lv_obj_set_style_border_width(badge, 0, 0);
-        lv_obj_set_clickable(badge, false);
+        lv_obj_set_flex_flow(btn, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_flex_align(btn, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER,
+                              LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_top(btn, 4, 0);
+        lv_obj_set_style_pad_bottom(btn, 4, 0);
+        lv_obj_set_style_pad_left(btn, 8, 0);
+        lv_obj_set_style_pad_right(btn, 8, 0);
+        lv_obj_set_style_pad_row(btn, 6, 0);      /* зазор иконка/подпись */
 
-        lv_obj_t *ic = lv_label_create(badge);
-        lv_obj_set_style_text_font(ic, f_icon_big(), 0);
-        lv_obj_set_style_text_color(ic, lv_color_hex(0xFFFFFF), 0);
-        lv_label_set_text(ic, tiles[i].icon);
-        lv_obj_center(ic);
+        lv_obj_t *img = lv_image_create(btn);
+        lv_image_set_src(img, tiles[i].icon);
+        lv_image_set_scale(img, 436);   /* 88 → ~150 px (256 = 100%) */
+        lv_obj_set_size(img, 150, 150);
 
         lv_obj_t *lbl = lv_label_create(btn);
-        lv_obj_set_style_text_font(lbl, f_small(), 0);
+        lv_obj_set_style_text_font(lbl, &ui_font_ru_28, 0);
         lv_obj_set_style_text_color(lbl, lv_color_hex(0xEAEFF5), 0);
+        lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_CENTER, 0);
+        lv_label_set_long_mode(lbl, LV_LABEL_LONG_DOT);
+        lv_obj_set_width(lbl, tile_w - 16);
         lv_label_set_text(lbl, S[tiles[i].str_id][s_lang]);
-        lv_obj_align_to(lbl, badge, LV_ALIGN_OUT_RIGHT_MID, 28, 0);
 
         lv_obj_add_event_cb(btn, on_tile_click, LV_EVENT_CLICKED,
                             (void *)(intptr_t)tiles[i].page);
@@ -1770,26 +1842,22 @@ static void ui_rebuild(void)
     default: build_launcher(root); return;
     }
 
+    /* Кнопка «Домой» видна всегда: прежняя механика «тап покажет на 3 с»
+       не работала — события детей не всплывали до корня, а обработчик
+       вешался на root вместо page. Постоянная кнопка надёжнее и понятнее. */
     s_home_fab = lv_button_create(root);
-    lv_obj_set_size(s_home_fab, is_fullscreen_viz ? 72 : 150, 52);
+    lv_obj_set_size(s_home_fab, 150, 52);
     lv_obj_align(s_home_fab, LV_ALIGN_TOP_RIGHT, -20, 16);
     lv_obj_set_style_radius(s_home_fab, 14, 0);
     lv_obj_set_style_bg_color(s_home_fab, lv_color_hex(0x232B35), 0);
-    lv_obj_set_style_bg_opa(s_home_fab, is_fullscreen_viz ? LV_OPA_80 : LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(s_home_fab, lv_color_hex(0x324050), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(s_home_fab, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(s_home_fab, 1, 0);
     lv_obj_set_style_border_color(s_home_fab, lv_color_hex(0x455262), 0);
 
     lv_obj_t *fab_lbl = lv_label_create(s_home_fab);
-    if (is_fullscreen_viz) {
-        lv_obj_set_style_text_font(fab_lbl, f_icon(), 0);
-        lv_label_set_text(fab_lbl, LV_SYMBOL_HOME);
-        lv_obj_set_hidden(s_home_fab, true);      /* чистый экран; тап покажет */
-        lv_obj_remove_event_cb(root, on_fullscreen_touch);
-        lv_obj_add_event_cb(root, on_fullscreen_touch, LV_EVENT_PRESSED, NULL);
-    } else {
-        lv_obj_set_style_text_font(fab_lbl, f_small(), 0);
-        lv_label_set_text_fmt(fab_lbl, "%s %s", LV_SYMBOL_HOME, S[STR_MENU][s_lang]);
-    }
+    lv_obj_set_style_text_font(fab_lbl, f_small(), 0);
+    lv_label_set_text_fmt(fab_lbl, "%s %s", LV_SYMBOL_HOME, S[STR_MENU][s_lang]);
     lv_obj_center(fab_lbl);
     lv_obj_add_event_cb(s_home_fab, on_back_to_launcher, LV_EVENT_CLICKED, NULL);
 }
@@ -1817,6 +1885,7 @@ esp_err_t ui_init(i2c_master_bus_handle_t bus, const ui_hooks_t *hooks)
 
     bl_timeout_load();
     standby_load();
+    night_load();
     ESP_RETURN_ON_ERROR(ui_display_init(), TAG, "display init failed");
     /* стартовый уровень: сохранённый, иначе 80% */
     int bl_pct = 80;
@@ -1859,6 +1928,17 @@ esp_err_t ui_init(i2c_master_bus_handle_t bus, const ui_hooks_t *hooks)
                           true,   /* тёмная тема под фон 0x101418 */
                           f_small());
     ui_rebuild();
+
+    /* Ночная подложка: самый верхний слой LVGL; некликабельна — тапы проходят
+     * сквозь неё к кнопкам UI. Прозрачность хранится в NVS ("night_idx"). */
+    s_night_shade = lv_layer_top();
+    lv_obj_set_size(s_night_shade, UI_W, UI_H);
+    lv_obj_set_style_bg_color(s_night_shade, lv_color_hex(0x0A1228), 0);
+    lv_obj_set_style_bg_opa(s_night_shade, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(s_night_shade, 0, 0);
+    lv_obj_set_clickable(s_night_shade, false);
+    lv_obj_set_scrollable(s_night_shade, false);
+    night_apply();
     if (!s_diag_timer_done) {
         lv_timer_create(diag_tick, 1000, NULL);
         s_diag_timer_done = true;

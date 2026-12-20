@@ -1,533 +1,496 @@
-/**
- * vu_meter.c — стрелочный VU-метр для LVGL 9.2+
- *
- * Стерео-вариант: состояние каждой стрелки (цель свипа, флаг активной
- * анимации) хранится в user_data самого объекта, поэтому можно завести
- * сколько угодно стрелок — левый и правый каналы не конфликтуют.
+/*
+ * vu_meter.c — Analog Accuphase A-48S Peak Power Level VU Meters (LVGL 9)
+ * Embedded PNG asset: main/assets/vu_scale_583x270.png (524 x 270 trimmed wings, +11% vertical scale)
+ * - Left & right wings shortened by 1/3 -> narrower bezel aspect ratio -> larger scale at 30px center gap!
+ * - Needle tip stops flush at top edge of thin upper horizontal line (`VU_TIP_TOP_ASSET_Y = 116.6f`).
  */
 
 #include "vu_meter.h"
-#include "lvgl.h"
-#include <stdint.h>
-#include <string.h>
+#include "esp_log.h"
 #include "nvs.h"
+#include <math.h>
+#include <string.h>
 
-#define VINTAGE_NEEDLE_H  16          /* 7 px стрелка + тень */
-#define VU_PIVOT_DY       150         /* ось НИЖЕ нижней кромки рамки */
-#define VU_ARC_R          440         /* радиус дуги шкалы */
-#define VU_HALF_ARC       33.0f       /* ±33° -> пологая горизонтальная дуга */
+static const char *TAG = "vu_meter";
 
-/* ---------- Состояние одной стрелки ---------- */
+/* Embedded PNG resource from main/CMakeLists.txt (EMBED_FILES "assets/vu_scale_583x270.png") */
+extern const uint8_t vu_scale_png_start[] asm("_binary_vu_scale_583x270_png_start");
+extern const uint8_t vu_scale_png_end[]   asm("_binary_vu_scale_583x270_png_end");
+
+static lv_image_dsc_t s_vu_scale_dsc;
+static bool           s_vu_scale_inited = false;
+
+static void vu_scale_img_init(void)
+{
+    if (s_vu_scale_inited) return;
+    s_vu_scale_dsc.header.magic  = LV_IMAGE_HEADER_MAGIC;
+    s_vu_scale_dsc.header.cf     = LV_COLOR_FORMAT_RAW;
+    s_vu_scale_dsc.header.flags  = 0;
+    s_vu_scale_dsc.header.w      = 524;
+    s_vu_scale_dsc.header.h      = 270;
+    s_vu_scale_dsc.header.stride = 0;
+    s_vu_scale_dsc.data_size     = (uint32_t)(vu_scale_png_end - vu_scale_png_start);
+    s_vu_scale_dsc.data          = vu_scale_png_start;
+    s_vu_scale_inited = true;
+    ESP_LOGI(TAG, "VU scale PNG descriptor ready (%lu bytes)", (unsigned long)s_vu_scale_dsc.data_size);
+}
+
+/* Native asset geometry (524 x 270, wings trimmed by 1/3) */
+#define VU_ASSET_W          524.0f
+#define VU_ASSET_H          270.0f
+#define VU_X0_ASSET         95.7f    /* -inf tick ray at bar y=128.2 */
+#define VU_X1_ASSET         430.4f   /* +3 dB tick ray at bar y=128.2 */
+#define VU_BAR_ASSET_Y      128.2f   /* center of horizontal bar */
+#define VU_BAR_TOP_ASSET_Y  124.5f   /* top edge of cream/red bar */
+#define VU_BAR_BOT_ASSET_Y  132.1f   /* bottom edge of cream/red bar */
+#define VU_TIP_TOP_ASSET_Y  116.6f   /* needle tip stops flush at top edge of thin upper horizon line! */
+#define VU_PIVOT_ASSET_X    269.9f   /* virtual needle convergence X */
+#define VU_PIVOT_ASSET_Y    280.8f   /* virtual needle convergence Y */
+#define VU_NEEDLE_TAIL_Y    232.2f   /* bottom edge of black window above raised grey bar */
+
+/* Enlarged meters filling screen width with 30px center gap:
+ * On 720px screen: gap = 30px -> dial_w = (720 - 30) / 2 = 345px, dial_h = 178px (+11.2% scale!)
+ */
+#define VU_CENTER_GAP_PX    30
+#define VU_NEEDLE_W         5
+#define VU_NEEDLE_PAD       18
+
+#define VU_NVS_NS           "vu_cfg"
+#define VU_NVS_KEY_THEME    "theme"
+
+static vu_theme_t s_theme = (vu_theme_t)0;
 
 typedef struct {
-    int32_t target_angle;      /* цель основного свипа, 0,1 град */
-    bool    rotation_active;   /* идёт ли основная анимация вращения */
-} needle_state_t;
+    lv_color_t frame_bg;
+    lv_color_t needle_norm;
+    lv_color_t needle_over;
+} vu_palette_t;
 
-static needle_state_t *needle_state(lv_obj_t *needle)
-{
-    return (needle_state_t *)lv_obj_get_user_data(needle);
-}
-
-static void needle_free_cb(lv_event_t *e)
-{
-    lv_free(lv_event_get_user_data(e));
-}
-
-/* lv_image_set_rotation документирован для 0..3600, а свип ходит
-   и по отрицательным значениям (сектор -45°..+45°): нормализуем */
-static int32_t norm_angle(int32_t a)
-{
-    a %= 3600;
-    if (a < 0) a += 3600;
-    return a;
-}
-
-/* ---------- Создание / удаление стрелки ---------- */
-
-/* Спрайт: горизонтальная стрелка, смотрящая ВПРАВО (это 0°).
-   Формат — ARGB8888 / RGB565 C-массивом с альфа-каналом:
-   indexed (I1/2/4/8) и alpha-only не трансформируются вовсе. */
-lv_obj_t *create_needle(lv_obj_t *parent, const void *src,
-                        int32_t base_x, int32_t base_y)
-{
-    lv_obj_t *needle = lv_image_create(parent);
-    lv_image_set_src(needle, src);
-
-    /* своё состояние для каждой стрелки */
-    needle_state_t *st = (needle_state_t *)lv_malloc(sizeof(needle_state_t));
-    if (st != NULL) {                     /* при исчерпании кучи — тихая деградация,
-                                             а не крах (state только для анимаций) */
-        st->target_angle    = 0;
-        st->rotation_active = false;
-        lv_obj_set_user_data(needle, st);
-        lv_obj_add_event_cb(needle, needle_free_cb, LV_EVENT_DELETE, st);
-    }
-
-    int32_t h = lv_obj_get_height(needle);
-
-    /* Точка вращения: ось у ЛЕВОГО края, по вертикали посередине.
-       Порядок важен: сначала pivot, потом позиция. */
-    lv_image_set_pivot(needle, 2, h / 2);
-
-    /* Виджет позиционируем так, чтобы точка pivot совпала с осью прибора:
-       координаты виджета при трансформации не меняются, крутится содержимое */
-    lv_obj_set_pos(needle, base_x - 2, base_y - h / 2);
-
-    lv_image_set_antialias(needle, true);   /* гладкие края, чуть медленнее */
-    return needle;
-}
-
-/* ручной необязателен */
-/* в create_needle, после lv_obj_set_user_data */
-void delete_needle(lv_obj_t *needle)
-{
-    if (needle == NULL) return;
-
-    lv_anim_delete(needle, NULL);           /* гасим все анимации стрелки */
-
-    needle_state_t *st = needle_state(needle);
-    if (st != NULL) lv_free(st);
-
-    lv_obj_delete(needle);
-}
-
-/* ---------- Свечение ---------- */
-
-/* Стиль обязан жить столько же, сколько объект: lv_obj_add_style
-   сохраняет указатель, а не копию, поэтому static.
-   На прозрачной стрелке-картинке shadow ляжет прямоугольником
-   за спрайтом — glow лучше вешать на фон шкалы. */
-void add_glow_effect(lv_obj_t *obj)
-{
-    static lv_style_t style;
-    lv_style_init(&style);
-
-    lv_style_set_shadow_width(&style, 10);
-    lv_style_set_shadow_color(&style, lv_color_hex(0xFFFF00));
-    lv_style_set_shadow_spread(&style, 5);
-    lv_style_set_shadow_opa(&style, LV_OPA_60);
-
-    lv_obj_add_style(obj, &style, LV_PART_MAIN);
-}
-
-/* ---------- Цвет стрелки ---------- */
-
-/* recolor работает только для картинок с альфа-каналом (ARGB8888, A8).
-   recolor_opa = 0 — картинка в исходных цветах, 255 — полностью перекрашена. */
-static bool      s_color_set;    /* normal-цвет уже задан пользователем */
-static lv_color_t s_color;       /* запомненный normal-цвет для alarm(false) */
-static lv_opa_t  s_color_opa = LV_OPA_60;
-
-static void needle_recolor(lv_obj_t *n, lv_color_t c, lv_opa_t opa)
-{
-    lv_obj_set_style_image_recolor(n, c, LV_PART_MAIN);
-    lv_obj_set_style_image_recolor_opa(n, opa, LV_PART_MAIN);
-}
-
-void needle_set_normal_color(lv_obj_t *needle, lv_color_t color)
-{
-	s_color     = color;
-    s_color_set = true;
-    needle_recolor(needle, color, s_color_opa);
-}
-
-void needle_set_alarm_color(lv_obj_t *needle, bool alarmed)
-{
-    if (alarmed) {
-        lv_obj_set_style_image_recolor(needle, lv_color_hex(0xFF2222), LV_PART_MAIN);
-        lv_obj_set_style_image_recolor_opa(needle, LV_OPA_COVER, LV_PART_MAIN);
-    } else {
-        /* возвращаем и цвет, а не только силу подкраски — иначе стрелка
-           остаётся красной с неполной силой */
-        if (s_color_set)
-            lv_obj_set_style_image_recolor(needle, s_color, LV_PART_MAIN);
-        lv_obj_set_style_image_recolor_opa(needle, LV_OPA_60, LV_PART_MAIN);
-    }
-}
-
-/* ---------- Вращение стрелки ---------- */
-
-/* Сигнатура exec-колбэка: (void *var, int32_t v) */
-static void needle_anim_exec(void *var, int32_t v)
-{
-    lv_image_set_rotation((lv_obj_t *)var, norm_angle(v));
-}
-
-/* Запуск/перезапуск основного свипа: from — стартовый угол */
-static void rotation_start(lv_obj_t *needle, int32_t from)
-{
-    needle_state_t *st = needle_state(needle);
-    if (st == NULL) return;
-
-    lv_anim_t a;
-    lv_anim_init(&a);
-    lv_anim_set_var(&a, needle);
-    lv_anim_set_values(&a, from, st->target_angle);
-    lv_anim_set_duration(&a, 500);
-    lv_anim_set_playback_duration(&a, 500);     /* плавный возврат */
-    lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
-    lv_anim_set_exec_cb(&a, needle_anim_exec);
-    lv_anim_start(&a);
-    st->rotation_active = true;
-}
-
-void animate_needle(lv_obj_t *needle, float target_angle_deg)
-{
-    needle_state_t *st = needle_state(needle);
-    if (st == NULL) return;
-
-    lv_anim_delete(needle, NULL);   /* гасим любые анимации этой стрелки */
-    st->target_angle = VU_DEG(target_angle_deg);
-    rotation_start(needle, 0);
-}
-
-/* ---------- Мерцание при перегрузке ---------- */
-
-static void blink_anim_exec(void *var, int32_t v)
-{
-    lv_obj_t *obj = (lv_obj_t *)var;
-
-    /* v=1 (конец цикла) — видимая и обычного цвета,
-       v=0 — прозрачная и красная */
-    if (v) {
-        lv_obj_set_style_opa(obj, LV_OPA_COVER, LV_PART_MAIN);
-        needle_set_alarm_color(obj, false);
-    } else {
-        lv_obj_set_style_opa(obj, LV_OPA_TRANSP, LV_PART_MAIN);
-        needle_set_alarm_color(obj, true);
-    }
-}
-
-void overload_blink_effect(lv_obj_t *obj)
-{
-    needle_set_alarm_color(obj, true);   /* красная сразу, до первого такта */
-
-    lv_anim_t a;
-    lv_anim_init(&a);
-    lv_anim_set_var(&a, obj);
-    lv_anim_set_values(&a, 0, 1);
-    lv_anim_set_path_cb(&a, lv_anim_path_step);   /* без плавной интерполяции */
-    lv_anim_set_duration(&a, 100);
-    lv_anim_set_repeat_count(&a, 6);              /* 6 циклов = 6 миганий */
-    lv_anim_set_exec_cb(&a, blink_anim_exec);
-    lv_anim_start(&a);
-}
-
-/* ---------- Вибрация стрелки ---------- */
-
-/* Сигнатура custom_exec: (lv_anim_t *, int32_t) */
-static void vibrate_anim_exec(lv_anim_t *a, int32_t v)
-{
-    int32_t base   = (int32_t)(intptr_t)a->user_data;   /* базовый угол, 0,1 град */
-    int32_t jitter = (v % 2) ? 5 : -5;                  /* ±0,5° = ±5 единиц */
-
-    lv_image_set_rotation((lv_obj_t *)a->var, norm_angle(base + jitter));
-}
-
-static void vibrate_anim_end(lv_anim_t *a)
-{
-    lv_obj_t *needle = (lv_obj_t *)a->var;
-    needle_state_t *st = needle_state(needle);
-    int32_t base = (int32_t)(intptr_t)a->user_data;
-
-    /* возвращаем стрелку точно в базовый угол */
-    lv_image_set_rotation(needle, norm_angle(base));
-
-    /* если до вибрации крутился основной свип — возобновляем его
-       с текущего положения, без прыжка в 0 */
-    if (st != NULL && st->rotation_active) {
-        rotation_start(needle, base);
-    }
-}
-
-void vibrate_needle(lv_obj_t *needle)
-{
-    needle_state_t *st = needle_state(needle);
-    if (st == NULL) return;
-
-    /* базовый угол берём из состояния: он знаковый и непрерывный.
-       lv_image_get_rotation() вернул бы нормализованное 0..3600, и
-       перезапуск свипа при углах левее -90° дал бы лишний полный оборот */
-    int32_t base = st->target_angle;
-
-    /* если сейчас идёт основной свип — снимаем его,
-       иначе обе анимации дрались бы за один угол */
-    if (st->rotation_active) {
-        lv_anim_delete(needle, needle_anim_exec);
-        st->rotation_active = false;
-    }
-
-    lv_anim_t a;
-    lv_anim_init(&a);
-    lv_anim_set_var(&a, needle);
-    lv_anim_set_values(&a, 0, 7);                 /* 8 полуколебаний */
-    lv_anim_set_path_cb(&a, lv_anim_path_step);
-    lv_anim_set_duration(&a, 50);
-    lv_anim_set_repeat_count(&a, 1);
-    lv_anim_set_user_data(&a, (void *)(intptr_t)base);
-    lv_anim_set_custom_exec_cb(&a, vibrate_anim_exec);
-    lv_anim_set_completed_cb(&a, vibrate_anim_end);
-    lv_anim_start(&a);
-}
-
-/* ================== Винтажные индикаторы: 3 темы + NVS =================== */
+static const vu_palette_t s_palettes[VU_THEME_COUNT] = {
+    [0] = { /* Accuphase */
+        .frame_bg    = LV_COLOR_MAKE(0x12, 0x12, 0x12),
+        .needle_norm = LV_COLOR_MAKE(0xFF, 0xF4, 0xDC),
+        .needle_over = LV_COLOR_MAKE(0xFF, 0x26, 0x20),
+    },
+    [1] = { /* Amber */
+        .frame_bg    = LV_COLOR_MAKE(0x18, 0x14, 0x0E),
+        .needle_norm = LV_COLOR_MAKE(0xFF, 0xE6, 0xB0),
+        .needle_over = LV_COLOR_MAKE(0xFF, 0x33, 0x22),
+    },
+    [2] = { /* Dark */
+        .frame_bg    = LV_COLOR_MAKE(0x12, 0x12, 0x12),
+        .needle_norm = LV_COLOR_MAKE(0xF0, 0xF4, 0xF8),
+        .needle_over = LV_COLOR_MAKE(0xFF, 0x22, 0x33),
+    },
+};
 
 typedef struct {
-    lv_obj_t *frame, *glow, *scale, *lbl_db, *lbl_ch, *cap, *needle;
-} vintage_dial_ui_t;
+    lv_obj_t   *frame;
+    lv_obj_t   *img;
+    lv_timer_t *blink_timer;
+    lv_timer_t *vib_timer;
+    int32_t     w;
+    int32_t     h;
+    float       angle_deg;
+    bool        alarm;
+    bool        overload;
+    bool        blink_phase;
+    int         blink_ticks;
+    int         vib_step;
+    float       vib_base_angle;
+    int         slot; /* 0 = Left, 1 = Right */
+} vu_dial_ctx_t;
 
-static vintage_dial_ui_t s_dials[2];
-static int               s_dial_count  = 0;
-static vu_theme_t        s_vu_theme    = VU_THEME_ACCUPHASE;
-static bool              s_vu_nvs_load = false;
+static vu_dial_ctx_t *s_dials[2] = {NULL, NULL};
 
-void vu_meter_teardown(void)
+static vu_dial_ctx_t *find_dial_ctx(lv_obj_t *obj)
 {
-    s_dial_count = 0;
-    memset(&s_dials, 0, sizeof(s_dials));
-}
-
-static lv_image_dsc_t s_vin_dsc;
-static uint8_t       *s_vin_buf = NULL;
-static uint32_t       s_vin_len = 0;
-
-static void vu_theme_save(vu_theme_t t)
-{
-    nvs_handle_t h;
-    if (nvs_open("vu_meter", NVS_READWRITE, &h) == ESP_OK) {
-        nvs_set_u8(h, "theme", (uint8_t)t);
-        nvs_commit(h); nvs_close(h);
-    }
-}
-
-static void vu_theme_load(void)
-{
-    if (s_vu_nvs_load) return;
-    s_vu_nvs_load = true;
-    nvs_handle_t h; uint8_t t = VU_THEME_ACCUPHASE;
-    if (nvs_open("vu_meter", NVS_READONLY, &h) == ESP_OK) {
-        nvs_get_u8(h, "theme", &t); nvs_close(h);
-    }
-    if (t < VU_THEME_COUNT) s_vu_theme = (vu_theme_t)t;
-}
-
-/* Утолщённый ARGB8888-спрайт стрелки: белый (recolor красит в любой цвет) */
-static void ensure_vintage_needle_sprite(uint32_t len)
-{
-    if (s_vin_buf != NULL && s_vin_len == len) return;
-    if (s_vin_buf != NULL) { lv_free(s_vin_buf); s_vin_buf = NULL; }
-
-    const uint32_t h = VINTAGE_NEEDLE_H, stride = len * 4;
-    s_vin_buf = (uint8_t *)lv_malloc(stride * h);
-    if (!s_vin_buf) return;
-    memset(s_vin_buf, 0, stride * h);
-    s_vin_len = len;
-
-    for (uint32_t x = 0; x < len; x++) {
-        float half_thick = 3.5f;
-        if (x > len - 45) half_thick = 1.4f + 2.1f * ((float)(len - x) / 45.0f);
-        float cy = (float)(h / 2) - 1.5f;
-        for (uint32_t y = 0; y < h; y++) {
-            float dy = (float)y - cy, dist = (dy >= 0) ? dy : -dy;
-            uint8_t *px = &s_vin_buf[y * stride + x * 4];
-            if (dist <= half_thick - 0.5f) {
-                px[0] = px[1] = px[2] = 0xFF; px[3] = 0xFF;
-            } else if (dist <= half_thick + 0.5f) {
-                px[0] = px[1] = px[2] = 0xFF;
-                px[3] = (uint8_t)((half_thick + 0.5f - dist) * 255.0f);
-            } else if (dy > half_thick && dy <= half_thick + 3.5f) {
-                px[0] = px[1] = px[2] = 0x00; px[3] = 0x55;   /* тень */
-            }
+    if (!obj) return NULL;
+    for (int i = 0; i < 2; i++) {
+        if (!s_dials[i]) continue;
+        if (s_dials[i]->frame == obj || s_dials[i]->img == obj) {
+            return s_dials[i];
         }
     }
-    memset(&s_vin_dsc, 0, sizeof(s_vin_dsc));
-    s_vin_dsc.header.magic  = LV_IMAGE_HEADER_MAGIC;
-    s_vin_dsc.header.cf     = LV_COLOR_FORMAT_ARGB8888;
-    s_vin_dsc.header.w      = len;
-    s_vin_dsc.header.h      = h;
-    s_vin_dsc.header.stride = stride;
-    s_vin_dsc.data_size     = stride * h;
-    s_vin_dsc.data          = s_vin_buf;
+    return NULL;
 }
 
-static void apply_dial_theme(vintage_dial_ui_t *d, vu_theme_t th)
+void vu_theme_load_nvs(void)
 {
+    nvs_handle_t h;
+    if (nvs_open(VU_NVS_NS, NVS_READONLY, &h) == ESP_OK) {
+        uint8_t v = 0;
+        if (nvs_get_u8(h, VU_NVS_KEY_THEME, &v) == ESP_OK && v < VU_THEME_COUNT) {
+            s_theme = (vu_theme_t)v;
+        }
+        nvs_close(h);
+    }
+}
+
+static void vu_theme_save_nvs(vu_theme_t theme)
+{
+    nvs_handle_t h;
+    if (nvs_open(VU_NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_u8(h, VU_NVS_KEY_THEME, (uint8_t)theme);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+}
+
+vu_theme_t vu_get_theme(void)
+{
+    return s_theme;
+}
+
+static void compute_needle_geom(const vu_dial_ctx_t *d,
+                                float *x_tail, float *y_tail,
+                                float *x_bar_bot, float *y_bar_bot,
+                                float *x_bar_top, float *y_bar_top,
+                                float *x_tip, float *y_tip)
+{
+    float sx = (float)d->w / VU_ASSET_W;
+    float sy = (float)d->h / VU_ASSET_H;
+
+    float t = (d->angle_deg - (-33.0f)) / 66.0f;
+    if (t < 0.0f) t = 0.0f;
+    if (t > 1.0f) t = 1.0f;
+
+    float x_bar_asset = VU_X0_ASSET + t * (VU_X1_ASSET - VU_X0_ASSET);
+    float px = VU_PIVOT_ASSET_X * sx;
+    float py = VU_PIVOT_ASSET_Y * sy;
+    float bx = x_bar_asset * sx;
+    float by = VU_BAR_ASSET_Y * sy;
+
+    float dy_ref = by - py;
+    if (fabsf(dy_ref) < 1e-3f) dy_ref = -1.0f;
+    float slope = (bx - px) / dy_ref;
+
+    *y_tail    = VU_NEEDLE_TAIL_Y * sy;
+    *y_bar_bot = VU_BAR_BOT_ASSET_Y * sy;
+    *y_bar_top = VU_BAR_TOP_ASSET_Y * sy;
+    *y_tip     = VU_TIP_TOP_ASSET_Y * sy;
+
+    *x_tail    = px + slope * (*y_tail    - py);
+    *x_bar_bot = px + slope * (*y_bar_bot - py);
+    *x_bar_top = px + slope * (*y_bar_top - py);
+    *x_tip     = px + slope * (*y_tip     - py);
+}
+
+/* Draw needle directly in LV_EVENT_DRAW_POST_END of d->frame */
+static void frame_draw_post_cb(lv_event_t *e)
+{
+    vu_dial_ctx_t *d = (vu_dial_ctx_t *)lv_event_get_user_data(e);
     if (!d || !d->frame) return;
 
-    struct { uint32_t frame_bg, frame_grad, border, glow, glow_sh,
-             arc, ticks, items, label, db, ch, cap, needle; } p;
+    lv_layer_t *layer = lv_event_get_layer(e);
+    if (!layer) return;
 
-    switch (th) {
-    case VU_THEME_ACCUPHASE:  /* тёмное стекло + золото */
-        p = (typeof(p)){ 0x12100E, 0x07080A, 0x4A3B1E, 0xFFB040, 0xFF9E2C,
-                         0xE8C878, 0xC8B488, 0x9A8455, 0xF0DCA8,
-                         0xD9C08A, 0x8A7444, 0x1E1B16, 0xFFF0D4 };
-        break;
-    case VU_THEME_AMBER:      /* янтарная лампа */
-        p = (typeof(p)){ 0xE07E1B, 0x6B3206, 0x3A2410, 0xFFD27D, 0xFFB84D,
-                         0x1E1208, 0x1E1208, 0x3B2410, 0x1A0F06,
-                         0x1E1208, 0x3B2410, 0x2B190A, 0x140C05 };
-        break;
-    default:                  /* кремовый Douk Audio */
-        p = (typeof(p)){ 0xF6EAD0, 0xDEC99E, 0xF08A1D, 0xFFF9EA, 0xFFE0A3,
-                         0x2A2118, 0x2A2118, 0x5A4B3C, 0x221A12,
-                         0x2A2118, 0x6E5B47, 0x332C25, 0x1A1510 };
-        break;
+    lv_area_t coords;
+    lv_obj_get_coords(d->frame, &coords);
+    float ox = (float)coords.x1;
+    float oy = (float)coords.y1;
+
+    float xt, yt, xbb, ybb, xbt, ybt, xtip, ytip;
+    compute_needle_geom(d, &xt, &yt, &xbb, &ybb, &xbt, &ybt, &xtip, &ytip);
+
+    const vu_palette_t *pal = &s_palettes[(int)s_theme % VU_THEME_COUNT];
+    bool is_red = d->alarm || (d->overload && d->blink_phase);
+    lv_color_t body_col = is_red ? pal->needle_over : pal->needle_norm;
+
+    /* 1. Main needle body from bottom of black dial window up to wide cream bar */
+    lv_draw_line_dsc_t dsc;
+    lv_draw_line_dsc_init(&dsc);
+    dsc.color       = body_col;
+    dsc.width       = VU_NEEDLE_W;
+    dsc.round_start = 1;
+    dsc.round_end   = 0;
+    dsc.p1.x        = ox + xt;
+    dsc.p1.y        = oy + yt;
+    dsc.p2.x        = ox + xbb;
+    dsc.p2.y        = oy + ybb;
+    lv_draw_line(layer, &dsc);
+
+    /* 2. High-contrast black tip segment across the wide cream/red bar */
+    lv_draw_line_dsc_t tip_dsc;
+    lv_draw_line_dsc_init(&tip_dsc);
+    tip_dsc.color       = lv_color_make(0x00, 0x00, 0x00);
+    tip_dsc.width       = VU_NEEDLE_W;
+    tip_dsc.round_start = 0;
+    tip_dsc.round_end   = 0;
+    tip_dsc.p1.x        = ox + xbb;
+    tip_dsc.p1.y        = oy + ybb;
+    tip_dsc.p2.x        = ox + xbt;
+    tip_dsc.p2.y        = oy + ybt;
+    lv_draw_line(layer, &tip_dsc);
+
+    /* 3. Upper tip segment stopping flush at top edge of thin upper horizon line */
+    lv_draw_line_dsc_t upper_dsc;
+    lv_draw_line_dsc_init(&upper_dsc);
+    upper_dsc.color       = body_col;
+    upper_dsc.width       = (VU_NEEDLE_W > 2) ? (VU_NEEDLE_W - 1) : VU_NEEDLE_W;
+    upper_dsc.round_start = 0;
+    upper_dsc.round_end   = 0;
+    upper_dsc.p1.x        = ox + xbt;
+    upper_dsc.p1.y        = oy + ybt;
+    upper_dsc.p2.x        = ox + xtip;
+    upper_dsc.p2.y        = oy + ytip;
+    lv_draw_line(layer, &upper_dsc);
+}
+
+static void dial_deleted_cb(lv_event_t *e)
+{
+    vu_dial_ctx_t *d = (vu_dial_ctx_t *)lv_event_get_user_data(e);
+    if (!d) return;
+    if (d->blink_timer) {
+        lv_timer_delete(d->blink_timer);
+        d->blink_timer = NULL;
     }
-
-    lv_obj_set_style_bg_color(d->frame, lv_color_hex(p.frame_bg), 0);
-    lv_obj_set_style_bg_grad_color(d->frame, lv_color_hex(p.frame_grad), 0);
-    lv_obj_set_style_border_color(d->frame, lv_color_hex(p.border), 0);
-
-    lv_obj_set_style_bg_color(d->glow, lv_color_hex(p.glow), 0);
-    lv_obj_set_style_bg_opa(d->glow, 30, 0);
-    lv_obj_set_style_shadow_color(d->glow, lv_color_hex(p.glow_sh), 0);
-    lv_obj_set_style_shadow_opa(d->glow, 55, 0);
-
-    lv_obj_set_style_arc_color(d->scale, lv_color_hex(p.arc), LV_PART_MAIN);
-    lv_obj_set_style_line_color(d->scale, lv_color_hex(p.ticks), LV_PART_INDICATOR);
-    lv_obj_set_style_line_color(d->scale, lv_color_hex(p.items), LV_PART_ITEMS);
-    lv_obj_set_style_text_color(d->scale, lv_color_hex(p.label), LV_PART_MAIN);
-
-    lv_obj_set_style_text_color(d->lbl_db, lv_color_hex(p.db), 0);
-    lv_obj_set_style_text_color(d->lbl_ch, lv_color_hex(p.ch), 0);
-    lv_obj_set_style_bg_color(d->cap, lv_color_hex(p.cap), 0);
-
-    needle_set_normal_color(d->needle, lv_color_hex(p.needle));
-    /* Силу подкраски (s_color_opa) здесь намеренно не трогаем: она остаётся
-       LV_OPA_60, и после снятия перегрузки needle_set_alarm_color(false)
-       корректно вернёт стрелке нормальный цвет темы (см. needle_recolor). */
+    if (d->vib_timer) {
+        lv_timer_delete(d->vib_timer);
+        d->vib_timer = NULL;
+    }
+    if (d->slot >= 0 && d->slot < 2 && s_dials[d->slot] == d) {
+        s_dials[d->slot] = NULL;
+    }
+    lv_free(d);
 }
 
-void vu_set_theme(vu_theme_t theme)
+static void invalidate_needle_band(vu_dial_ctx_t *d, float old_angle, float new_angle)
 {
-    if (theme >= VU_THEME_COUNT) theme = VU_THEME_ACCUPHASE;
-    s_vu_theme = theme;
-    for (int i = 0; i < s_dial_count; i++) apply_dial_theme(&s_dials[i], theme);
-    vu_theme_save(theme);
-}
+    if (!d || !d->frame) return;
+    float old_xt, old_yt, old_xbb, old_ybb, old_xbt, old_ybt, old_xtip, old_ytip;
+    d->angle_deg = old_angle;
+    compute_needle_geom(d, &old_xt, &old_yt, &old_xbb, &old_ybb, &old_xbt, &old_ybt, &old_xtip, &old_ytip);
 
-vu_theme_t vu_get_theme(void) { vu_theme_load(); return s_vu_theme; }
+    float new_xt, new_yt, new_xbb, new_ybb, new_xbt, new_ybt, new_xtip, new_ytip;
+    d->angle_deg = new_angle;
+    compute_needle_geom(d, &new_xt, &new_yt, &new_xbb, &new_ybb, &new_xbt, &new_ybt, &new_xtip, &new_ytip);
 
-static void on_dial_tap_cb(lv_event_t *e)
-{
-    (void)e;
-    vu_set_theme((vu_theme_t)((s_vu_theme + 1) % VU_THEME_COUNT));
+    float min_x = fminf(fminf(old_xt, old_xtip), fminf(new_xt, new_xtip)) - VU_NEEDLE_PAD;
+    float max_x = fmaxf(fmaxf(old_xt, old_xtip), fmaxf(new_xt, new_xtip)) + VU_NEEDLE_PAD;
+    float min_y = fminf(old_ytip, new_ytip) - VU_NEEDLE_PAD;
+    float max_y = fmaxf(old_yt, new_yt) + VU_NEEDLE_PAD;
+
+    lv_area_t area;
+    area.x1 = (int32_t)floorf(min_x);
+    area.y1 = (int32_t)floorf(min_y);
+    area.x2 = (int32_t)ceilf(max_x);
+    area.y2 = (int32_t)ceilf(max_y);
+    lv_obj_invalidate_area(d->frame, &area);
 }
 
 lv_obj_t *create_vintage_vu_dial(lv_obj_t *parent, const char *ch_label,
                                  int32_t x, int32_t y, int32_t w, int32_t h)
 {
-    if (s_dial_count >= 2) return NULL;   /* максимум L+R: защита от перезаписи слотов */
-    vu_theme_load();
-    vintage_dial_ui_t *d = &s_dials[s_dial_count++];
+    vu_scale_img_init();
 
-    /* корпус */
-    d->frame = lv_obj_create(parent);
-    lv_obj_set_size(d->frame, w, h);
-    lv_obj_set_pos(d->frame, x, y);
-    lv_obj_set_style_pad_all(d->frame, 0, 0);
-    lv_obj_set_style_bg_grad_dir(d->frame, LV_GRAD_DIR_VER, 0);
-    lv_obj_set_style_border_width(d->frame, 3, 0);
-    lv_obj_set_style_radius(d->frame, 14, 0);
-    lv_obj_set_scrollable(d->frame, false);
-    lv_obj_set_clickable(d->frame, true);
-    lv_obj_add_event_cb(d->frame, on_dial_tap_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_add_flag(d->frame, LV_OBJ_FLAG_EVENT_BUBBLE);  /* тап также будит «Домой» */
-
-    /* ламповое свечение под шкалой */
-    d->glow = lv_obj_create(d->frame);
-    lv_obj_set_size(d->glow, (int32_t)(w * 0.80f), (int32_t)(h * 0.55f));
-    lv_obj_align(d->glow, LV_ALIGN_CENTER, 0, 20);
-    lv_obj_set_style_radius(d->glow, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_border_width(d->glow, 0, 0);
-    lv_obj_set_style_shadow_width(d->glow, 95, 0);
-    lv_obj_set_scrollable(d->glow, false);
-    lv_obj_set_clickable(d->glow, false);
-
-    /* геометрия: ось ниже рамки, дуга пологая (Accuphase) */
-    const int32_t pivot_x = w / 2;
-    const int32_t pivot_y = h + VU_PIVOT_DY;
-
-    /* шкала: LVGL 9 children обрезаются по родителю, но сектор дуги
-       целиком лежит внутри рамки; сам виджет больше рамки — это нормально */
-    d->scale = lv_scale_create(d->frame);
-    lv_obj_set_size(d->scale, VU_ARC_R * 2, VU_ARC_R * 2);
-    lv_obj_set_pos(d->scale, pivot_x - VU_ARC_R, pivot_y - VU_ARC_R);
-    lv_scale_set_mode(d->scale, LV_SCALE_MODE_ROUND_OUTER);
-    lv_scale_set_angle_range(d->scale, (int32_t)(2 * VU_HALF_ARC));
-    lv_scale_set_rotation(d->scale, 270 - (int32_t)VU_HALF_ARC);
-    lv_scale_set_range(d->scale, 0, 100);
-    lv_scale_set_total_tick_count(d->scale, 41);
-    lv_scale_set_major_tick_every(d->scale, 5);
-    lv_obj_set_clickable(d->scale, false);
-
-    static const char *scale_labels[] = {
-        "50", "40", "30", "20", "10", "0", "5", "10", "+", NULL };
-    lv_scale_set_text_src(d->scale, scale_labels);
-
-    lv_obj_set_style_arc_width(d->scale, 3, LV_PART_MAIN);
-    lv_obj_set_style_line_width(d->scale, 3, LV_PART_INDICATOR);
-    lv_obj_set_style_length(d->scale, 20, LV_PART_INDICATOR);
-    lv_obj_set_style_line_width(d->scale, 2, LV_PART_ITEMS);
-    lv_obj_set_style_length(d->scale, 11, LV_PART_ITEMS);
-
-    /* красная зона перегрузки: от «0» и правее (62..100) */
-    lv_scale_section_t *red = lv_scale_add_section(d->scale);
-    lv_scale_set_section_range(d->scale, red, 62, 100);
-    static lv_style_t st_arc, st_tk;
-    static bool st_inited = false;
-    if (!st_inited) {
-        lv_style_init(&st_arc);
-        lv_style_set_arc_color(&st_arc, lv_color_hex(0xE62E25));
-        lv_style_set_arc_width(&st_arc, 4);
-        lv_style_init(&st_tk);
-        lv_style_set_line_color(&st_tk, lv_color_hex(0xE62E25));
-        lv_style_set_text_color(&st_tk, lv_color_hex(0xFF3B30));
-        st_inited = true;
+    if (s_dials[0] != NULL && (!s_dials[0]->frame || !lv_obj_is_valid(s_dials[0]->frame) ||
+        lv_obj_get_parent(s_dials[0]->frame) != parent)) {
+        s_dials[0] = NULL;
+        s_dials[1] = NULL;
     }
-    lv_scale_set_section_style_main(d->scale, red, &st_arc);
-    lv_scale_set_section_style_indicator(d->scale, red, &st_tk);
-    lv_scale_set_section_style_items(d->scale, red, &st_tk);
 
-    /* надписи */
-    d->lbl_db = lv_label_create(d->frame);
-    lv_label_set_text(d->lbl_db, "DECIBELS");
-    lv_obj_set_style_text_letter_space(d->lbl_db, 4, 0);
-    lv_obj_align(d->lbl_db, LV_ALIGN_CENTER, 0, 46);
+    int slot = (s_dials[0] == NULL) ? 0 : 1;
+    if (ch_label && (ch_label[0] == 'R' || ch_label[0] == 'r')) {
+        slot = 1;
+    }
 
-    d->lbl_ch = lv_label_create(d->frame);
-    lv_label_set_text_fmt(d->lbl_ch, "PEAK POWER LEVEL [%s]",
-                          ch_label ? ch_label : "CH");
-    lv_obj_align(d->lbl_ch, LV_ALIGN_TOP_MID, 0, 18);
+    vu_dial_ctx_t *d = (vu_dial_ctx_t *)lv_malloc(sizeof(vu_dial_ctx_t));
+    if (!d) return NULL;
+    memset(d, 0, sizeof(*d));
+    d->slot = slot;
 
-    /* стрелка: спрайт начинается на r_start (над рамкой), кончик за дугой */
-    const int32_t r_start = VU_PIVOT_DY - 20;                       /* 130 */
-    const uint32_t len = (uint32_t)(VU_ARC_R - r_start + 30);       /* 340 */
-    ensure_vintage_needle_sprite(len);
-    d->needle = create_needle(d->frame, &s_vin_dsc, pivot_x + r_start, pivot_y);
-    lv_obj_set_clickable(d->needle, false);
-    set_vintage_needle_angle(d->needle, -VU_HALF_ARC);   /* левый упор */
+    lv_obj_t *scr = lv_obj_get_screen(parent);
+    int32_t scr_w = scr ? lv_obj_get_width(scr) : 720;
+    if (scr_w <= 0) scr_w = 720;
 
-    /* кожух оси */
-    d->cap = lv_obj_create(d->frame);
-    lv_obj_set_size(d->cap, 150, 40);
-    lv_obj_align(d->cap, LV_ALIGN_BOTTOM_MID, 0, 14);
-    lv_obj_set_style_border_width(d->cap, 2, 0);
-    lv_obj_set_style_border_color(d->cap, lv_color_hex(0x3D3730), 0);
-    lv_obj_set_style_radius(d->cap, 14, 0);
-    lv_obj_set_clickable(d->cap, false);
+    lv_obj_update_layout(parent);
+    int32_t ph = lv_obj_get_content_height(parent);
+    if (ph <= 0) ph = 320;
 
-    apply_dial_theme(d, s_vu_theme);
-    return d->needle;
+    const vu_palette_t *pal = &s_palettes[(int)s_theme % VU_THEME_COUNT];
+    lv_obj_set_style_bg_color(parent, pal->frame_bg, 0);
+    lv_obj_set_style_bg_opa(parent, LV_OPA_COVER, 0);
+    lv_obj_set_style_pad_left(parent, 0, 0);
+    lv_obj_set_style_pad_right(parent, 0, 0);
+    if (scr) {
+        lv_obj_set_style_bg_color(scr, pal->frame_bg, 0);
+        lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
+    }
+
+    /* Keep 30px center gap on 720px screen (`dial_w = 345px`), while narrower 524x270 asset
+     * increases vertical scale by +11.2% (`dial_h = 178px`)!
+     */
+    int32_t gap_px = (scr_w * VU_CENTER_GAP_PX) / 720;
+    if (gap_px < 20) gap_px = 20;
+    if (gap_px > 40) gap_px = 40;
+
+    int32_t dial_w = (scr_w - gap_px) / 2;
+    if (dial_w < 120) dial_w = 120;
+
+    int32_t dial_h = (int32_t)roundf((float)dial_w * (VU_ASSET_H / VU_ASSET_W));
+    int32_t max_h = ph - 6;
+    if (max_h > 80 && dial_h > max_h) {
+        dial_h = max_h;
+        dial_w = (int32_t)roundf((float)dial_h * (VU_ASSET_W / VU_ASSET_H));
+    }
+
+    int32_t dial_y = (ph - dial_h) / 2;
+    if (dial_y < 0) dial_y = 0;
+
+    /* Slot 0 flush to left edge (`x = 0`), Slot 1 flush to right edge (`x = scr_w - dial_w`) */
+    int32_t dial_x = (slot == 0) ? 0 : (scr_w - dial_w);
+
+    d->w = dial_w;
+    d->h = dial_h;
+    d->angle_deg = -33.0f;
+
+    d->frame = lv_obj_create(parent);
+    lv_obj_remove_style_all(d->frame);
+    lv_obj_set_pos(d->frame, dial_x, dial_y);
+    lv_obj_set_size(d->frame, dial_w, dial_h);
+    lv_obj_set_style_bg_color(d->frame, pal->frame_bg, 0);
+    lv_obj_set_style_bg_opa(d->frame, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(d->frame, 0, 0);
+    lv_obj_set_style_pad_all(d->frame, 0, 0);
+    lv_obj_set_scrollable(d->frame, false);
+    lv_obj_set_event_bubble(d->frame, true);
+    lv_obj_add_event_cb(d->frame, frame_draw_post_cb, LV_EVENT_DRAW_POST_END, d);
+    lv_obj_add_event_cb(d->frame, dial_deleted_cb, LV_EVENT_DELETE, d);
+
+    /* Scaled PNG dial scale (edge-to-edge grey outer bezel) */
+    d->img = lv_image_create(d->frame);
+    lv_image_set_src(d->img, &s_vu_scale_dsc);
+    lv_image_set_inner_align(d->img, LV_IMAGE_ALIGN_TOP_LEFT);
+    lv_image_set_pivot(d->img, 0, 0);
+    uint32_t scale_256 = (uint32_t)roundf(((float)dial_w * 256.0f) / VU_ASSET_W);
+    lv_image_set_scale(d->img, scale_256);
+    lv_obj_set_pos(d->img, 0, 0);
+    lv_obj_set_size(d->img, dial_w, dial_h);
+    lv_obj_set_event_bubble(d->img, true);
+
+    s_dials[slot] = d;
+
+    (void)x;
+    (void)y;
+    (void)w;
+    (void)h;
+
+    lv_obj_invalidate(d->frame);
+    return d->frame;
 }
 
-void set_vintage_needle_angle(lv_obj_t *needle, float angle_deg)
+void set_vintage_needle_angle(lv_obj_t *dial, float angle_deg)
 {
-    if (needle == NULL) return;
-    int32_t a = VU_DEG(-90.0f + angle_deg);   /* спрайт смотрит вправо = 0° */
-    lv_image_set_rotation(needle, (a % 3600 + (a < 0 ? 3600 : 0)));
-    needle_state_t *st = needle_state(needle);
-    if (st) st->target_angle = a;             /* база для vibrate/blink */
+    vu_dial_ctx_t *d = find_dial_ctx(dial);
+    if (!d) return;
+    if (angle_deg < -33.0f) angle_deg = -33.0f;
+    if (angle_deg >  33.0f) angle_deg =  33.0f;
+
+    float old = d->angle_deg;
+    if (fabsf(angle_deg - old) < 0.05f) return;
+
+    invalidate_needle_band(d, old, angle_deg);
+}
+
+void needle_set_alarm_color(lv_obj_t *obj, bool alarm)
+{
+    vu_dial_ctx_t *d = find_dial_ctx(obj);
+    if (!d) return;
+    if (d->alarm == alarm) return;
+    d->alarm = alarm;
+    if (d->frame) lv_obj_invalidate(d->frame);
+}
+
+static void blink_timer_cb(lv_timer_t *t)
+{
+    vu_dial_ctx_t *d = (vu_dial_ctx_t *)lv_timer_get_user_data(t);
+    if (!d) return;
+    d->blink_phase = !d->blink_phase;
+    d->blink_ticks++;
+    if (d->blink_ticks >= 4) {
+        d->overload = false;
+        d->blink_phase = false;
+        lv_timer_delete(d->blink_timer);
+        d->blink_timer = NULL;
+    }
+    if (d->frame) lv_obj_invalidate(d->frame);
+}
+
+void overload_blink_effect(lv_obj_t *obj)
+{
+    vu_dial_ctx_t *d = find_dial_ctx(obj);
+    if (!d) return;
+    d->overload = true;
+    d->blink_phase = true;
+    d->blink_ticks = 0;
+    if (!d->blink_timer) {
+        d->blink_timer = lv_timer_create(blink_timer_cb, 120, d);
+    }
+    if (d->frame) lv_obj_invalidate(d->frame);
+}
+
+static void vib_timer_cb(lv_timer_t *t)
+{
+    vu_dial_ctx_t *d = (vu_dial_ctx_t *)lv_timer_get_user_data(t);
+    if (!d) return;
+
+    static const float offsets[] = {1.6f, -1.3f, 0.9f, -0.5f, 0.0f};
+    if (d->vib_step < 5) {
+        set_vintage_needle_angle(d->frame, d->vib_base_angle + offsets[d->vib_step]);
+        d->vib_step++;
+    } else {
+        lv_timer_delete(d->vib_timer);
+        d->vib_timer = NULL;
+    }
+}
+
+void vibrate_needle(lv_obj_t *dial)
+{
+    vu_dial_ctx_t *d = find_dial_ctx(dial);
+    if (!d) return;
+    d->vib_base_angle = d->angle_deg;
+    d->vib_step = 0;
+    if (!d->vib_timer) {
+        d->vib_timer = lv_timer_create(vib_timer_cb, 25, d);
+    }
+}
+
+void vu_set_theme(vu_theme_t theme)
+{
+    if (theme >= VU_THEME_COUNT) return;
+    s_theme = theme;
+    vu_theme_save_nvs(theme);
+
+    const vu_palette_t *pal = &s_palettes[(int)s_theme % VU_THEME_COUNT];
+    for (int i = 0; i < 2; i++) {
+        vu_dial_ctx_t *d = s_dials[i];
+        if (!d) continue;
+        if (d->frame) {
+            lv_obj_t *p = lv_obj_get_parent(d->frame);
+            if (p) lv_obj_set_style_bg_color(p, pal->frame_bg, 0);
+            lv_obj_t *scr = lv_obj_get_screen(d->frame);
+            if (scr) lv_obj_set_style_bg_color(scr, pal->frame_bg, 0);
+            lv_obj_set_style_bg_color(d->frame, pal->frame_bg, 0);
+            lv_obj_invalidate(d->frame);
+        }
+    }
+}
+
+void vu_meter_teardown(void)
+{
+    for (int i = 0; i < 2; i++) {
+        vu_dial_ctx_t *d = s_dials[i];
+        if (!d) continue;
+        if (d->blink_timer) {
+            lv_timer_delete(d->blink_timer);
+            d->blink_timer = NULL;
+        }
+        if (d->vib_timer) {
+            lv_timer_delete(d->vib_timer);
+            d->vib_timer = NULL;
+        }
+        s_dials[i] = NULL;
+        lv_free(d);
+    }
 }
