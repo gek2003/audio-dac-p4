@@ -62,3 +62,32 @@ CMakeLists.txt, шрифты и иконки не менялись — новы�
 Стандартно: idf.py build flash monitor. Стиль VU хранится в NVS
 (пространство vu_meter, ключ theme) — после прошивки первый вход на
 страницу VU возьмёт сохранённый стиль; тап по прибору переключает стиль.
+
+## Дополнение 20.12.2026: шкала как PNG-ассет (EMBED_FILES + lodepng)
+
+Шкала больше не C-массив: вместо ~315 КБ сырого RGB565 вшивается PNG
+(`main/assets/vu_scale_583x270.png`, ~23 КБ; фактический растр 524x270 —
+имя файла историческое). Декодирует штатный lodepng-декодер LVGL
+(`CONFIG_LV_USE_LODEPNG=y`). Линкер-символы ESP-IDF создаются из имени файла:
+`_binary_vu_scale_583x270_png_start/_end`; в `vu_meter.c` они оборачиваются
+в `lv_image_dsc_t` с `cf = LV_COLOR_FORMAT_RAW` и отдаются в `lv_image_set_src()`.
+
+Требования: `EMBED_FILES "assets/vu_scale_583x270.png"` в `main/CMakeLists.txt`,
+в menuconfig — Component config → LVGL configuration → 3rd Party Libraries →
+PNG decoder (lodepng).
+
+## Дополнение 20.12.2026: второй стиль Douk Audio Special (86a7f95)
+
+- Ассет: `main/assets/douk_scale_524x270.png` (~40 КБ), символы
+  `_binary_douk_scale_524x270_png_start/_end`.
+- Палитра: прибор 0x282826, рамка 2 px 0x767672, стрелка 0x262420
+  (6 px), OVER 0xDC2818.
+- Калибровка (система ассета 524x270): pivot (261.1, 298.1), дуга
+  R 493.1 из центра (261.1, 589.6), кончик R 506, углы −42.5..+42.5°,
+  tail Y 202.0.
+- Переключение: тап по прибору (`vu_toggle_style_cb`), тема сохраняется
+  в NVS (`vu_cfg`/`theme`: 0 = Accuphase, 1/2 = Douk; индекс 2 — маппинг
+  для двухсостояного тоггла UI). После перезагрузки тема восстанавливается.
+- Инструменты: `tools/make_vu_scale_img.py`, `tools/make_Acc_vu_scale_img.py`
+  (чистка стрелки донорского фото, трансплантаты тиков), `tools/build_vu_asset.py`
+  (полный конвейер с экспортом ассета и превью).
