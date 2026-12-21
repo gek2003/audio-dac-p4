@@ -1,34 +1,23 @@
-/*
- * ============================================================================
- *  stations.h — избранные радио-станции: NVS, список, добавление/удаление
+/* stations.h — встроенный список радиостанций + NVS-хранение.
  *
- *  Хранение: один NVS-blob в namespace "dac", ключ "stations" — массив
- *  записей { имя 64, url 256 }. Запись при add/remove — немедленная (редкие
- *  операции, debounce не нужен). Дедупликация по URL.
- * ============================================================================
+ * Список переживет перепрошивку: хранится в NVS-разделе. При первом старте
+ * (ключ "stations" отсутствует) сеются пресеты из stations.c — далее NVS
+ * правится только пользователем (Web-UI / UI).
  */
 #pragma once
 
-#include <stdbool.h>
-#include <stddef.h>
-#include "esp_err.h"
+#include <stdint.h>
 
-#define STATIONS_MAX      10
-#define STATION_NAME_MAX  64
-#define STATION_URL_MAX   256
+#define STATIONS_MAX 32   /* 24К NVS: блоб 1+32*320 = 10.3 КБ — влезает */
 
 typedef struct {
-    char name[STATION_NAME_MAX];
-    char url[STATION_URL_MAX];
+    char name[64];
+    char url[256];
 } station_t;
 
-/* Загрузить из NVS (idempotent; при отсутствии ключа — пустой список). */
-void      stations_load(void);
-int       stations_count(void);
-const station_t *stations_get(int idx);      /* NULL вне диапазона */
-/* Добавить (дедуп по URL). Если список полон — ESP_ERR_NO_MEM. */
-esp_err_t stations_add(const char *name, const char *url);
-/* Удалить по индексу; возврат ESP_OK при успехе. */
-esp_err_t stations_remove(int idx);
-/* Имя по умолчанию из URL (hostname[:port]) — для кнопки «Добавить». */
-void      stations_name_from_url(const char *url, char *out, size_t cap);
+int          stations_count(void);
+const station_t *stations_get(int idx);
+int          stations_add(const char *name, const char *url); /* -1 нет url, -2 дубликат, -3 переполнение */
+void         stations_remove(int idx);
+const char  *stations_name_from_url(const char *url);
+void         stations_load(void); /* вызвать из таска LVGL на старте/первом входе в Радио */
