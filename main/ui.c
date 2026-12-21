@@ -650,10 +650,10 @@ static lv_obj_t *make_button(lv_obj_t *c, const char *txt, lv_coord_t x, lv_coor
                              lv_coord_t w, lv_event_cb_t cb)
 {
     lv_obj_t *btn = lv_btn_create(c);
-    lv_obj_set_size(btn, w, 44);
+    lv_obj_set_size(btn, w, 52);
     lv_obj_align(btn, LV_ALIGN_TOP_LEFT, x, y);
     lv_obj_t *lbl = lv_label_create(btn);
-    lv_obj_set_style_text_font(lbl, f_norm(), 0);
+    lv_obj_set_style_text_font(lbl, f_small(), 0);
     lv_label_set_text(lbl, txt);
     lv_obj_center(lbl);
     lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, NULL);
@@ -1238,14 +1238,13 @@ static void radio_arg_del_cb(lv_event_t *e)
 
 static void radio_refresh(void)
 {
-    if (!s_radio_list) return;
     lv_obj_t *old = s_radio_list;
     s_radio_list = NULL;
     lv_obj_del(old);
 
     s_radio_list = ui_list_create(lv_screen_active());
     lv_obj_set_size(s_radio_list, UI_W - 80, UI_H - 420);
-    lv_obj_align(s_radio_list, LV_ALIGN_TOP_MID, 0, 200);
+    lv_obj_align(s_radio_list, LV_ALIGN_TOP_MID, 0, 250);
 
     int n = stations_count();
     if (n == 0) {
@@ -1287,13 +1286,16 @@ static void build_radio(lv_obj_t *c)
     lv_obj_align(t, LV_ALIGN_TOP_MID, 0, 24);
 
     lv_obj_t *nt = lv_label_create(c);
-    lv_obj_set_style_text_font(nt, f_norm(), 0);
+    lv_obj_set_style_text_font(nt, f_small(), 0);
     lv_label_set_text(nt, S[STR_ST_NAME][s_lang]);
     lv_obj_align(nt, LV_ALIGN_TOP_LEFT, 40, 90);
 
     s_radio_name_ta = make_textarea(c, 40, 126, 420, false);
+    lv_textarea_set_placeholder_text(s_radio_name_ta,
+        s_lang == UI_LANG_RU ? "имя новой станции (можно пусто)"
+                             : "new station name (may be empty)");
 
-    make_button(c, S[STR_ST_ADD][s_lang], 40, 186, 300, on_radio_add);
+    make_button(c, S[STR_ST_ADD][s_lang], 40, 186, 480, on_radio_add);
 
     radio_refresh();
 }
@@ -1826,8 +1828,6 @@ static void ui_rebuild(void)
     lv_obj_set_size(page, UI_W, UI_H);
     lv_obj_set_pos(page, 0, 0);
     lv_obj_set_scrollable(page, false);
-
-    const bool is_fullscreen_viz = (s_cur_page == PAGE_SPECTRUM || s_cur_page == PAGE_VU);
 
     switch (s_cur_page) {
     case PAGE_HOME:     build_home(page);     break;

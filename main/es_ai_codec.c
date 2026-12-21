@@ -31,7 +31,7 @@ static const char *TAG = "es_ai";
 #define ES_AI_LRCK_PIN  GPIO_NUM_10
 #define ES_AI_TX_PIN    GPIO_NUM_9    /* -> ES8311 DSDIN */
 #define ES_AI_RX_PIN    GPIO_NUM_11   /* <- ES7210 SDOUT */
-#define ES_AI_FS        48000
+#define ES_AI_FS        44100
 #define ES_AI_MCLK_HZ   (256u * ES_AI_FS)   /* 12.288 МГц */
 
 #define ES_AI_PA_CTRL_PIN  GPIO_NUM_53   /* NS4150B: 1 = работа, 0 = shutdown */
@@ -65,6 +65,8 @@ typedef struct {
 } es_ai_ctx_t;
 
 static es_ai_ctx_t s_ai = {0};
+
+static uint32_t s_fs_cur = ES_AI_FS;   /* текущая частота тракта I2S1 (деки следуют за ней) */
 
 /* [P3-ROUTE] Флаг активации fallback-маршрута (декодер -> ES8311).
  * Используется и fallback-записью, и тест-тоном: тон глушит кодек
@@ -142,7 +144,7 @@ static void mic_task(void *arg)
             acc_l += l * l; acc_r += r * r;
         }
         nacc += frames;
-        if (nacc >= (size_t)(ES_AI_FS * ES_AI_MIC_LOG_MS / 1000)) {
+        if (nacc >= (size_t)(s_fs_cur * ES_AI_MIC_LOG_MS / 1000)) {
             double rl = sqrt(acc_l / nacc), rr = sqrt(acc_r / nacc);
             ESP_LOGI(TAG, "MIC RMS: L=%.4f (%+.1f dBFS)  R=%.4f (%+.1f dBFS)",
                      rl, 20.0 * log10(rl + 1e-9),
@@ -194,15 +196,55 @@ static esp_err_t es_ai_fallback_write(void *pcm, size_t bytes)
     return (err == ESP_OK && written == bytes) ? ESP_OK : ESP_FAIL;
 }
 
-/* v1: только 48000 Гц (нативная частота тракта). Остальные частоты пока
- * играют на 48к — полный multi-rate сделаем следующим патчем. */
+/* Мультичастотный fallback: пересборка клоков I2S1 (master — TX, RX в дуплексе
+ * идёт за ним) с явным mclk_multiple=256: MCLK = 256*FS честно кратно для
+ * любого FS — 44100*256 = 11,2896 МГц (семейство 44,1), 48000*256 = 12,288 МГц
+ * (семейство 48). Раньше поток 44,1 кГц гнался через 48-кГц трубу: рассинхрон
+ * по скорости (сдвиг высоты) и периодические недогрузки DMA (прерывания). */
 static esp_err_t es_ai_fallback_set_fs(uint32_t fs)
 {
     if (s_ai.tx == NULL) return ESP_ERR_INVALID_STATE;
-    if (fs == ES_AI_FS) return ESP_OK;
-    ESP_LOGW(TAG, "Fallback ES8311: FS=%lu Гц не переключена — играем на 48000",
-             (unsigned long)fs);
-    return ESP_ERR_NOT_SUPPORTED;
+    if (fs == 0) return ESP_ERR_INVALID_ARG;
+    if (fs == s_fs_cur) return ESP_OK;
+
+    i2s_std_clk_config_t clk = I2S_STD_CLK_DEFAULT_CONFIG(32);
+    clk.sample_rate_hz = fs;
+    clk.mclk_multiple = I2S_MCLK_MULTIPLE_256;
+
+    ESP_RETURN_ON_ERROR(i2s_channel_disable(s_ai.tx), TAG, "fb fs: disable tx");
+    ESP_RETURN_ON_ERROR(i2s_channel_reconfig_std_clock(s_ai.tx, &clk), TAG, "fb fs: clock");
+    ESP_RETURN_ON_ERROR(i2s_channel_enable(s_ai.tx), TAG, "fb fs: enable tx");
+
+    if (s_ai.dev != NULL) {
+        esp_err_t e = es8311_sample_frequency_config(s_ai.dev, (int)(256u * fs), (int)fs);
+        if (e != ESP_OK) {
+            ESP_LOGW(TAG, "ES8311: FS=%lu не принята (%s)",
+                     (unsigned long)fs, esp_err_to_name(e));
+            return e;
+        }
+    }
+    if (s_ai.adc != NULL) {
+        es7210_codec_config_t cfg7210 = {
+            .sample_rate_hz = fs,
+            .mclk_ratio     = 256,
+            .i2s_format     = ES7210_I2S_FMT_I2S,
+            .bit_width      = ES7210_I2S_BITS_32B,
+            .mic_bias       = ES_AI_MIC_BIAS,
+            .mic_gain       = ES_AI_MIC_GAIN,
+            .flags.tdm_enable = 0,
+        };
+        esp_err_t e = es7210_config_codec(s_ai.adc, &cfg7210);
+        if (e != ESP_OK) {
+            ESP_LOGW(TAG, "ES7210: FS=%lu не принята (%s)",
+                     (unsigned long)fs, esp_err_to_name(e));
+            return e;
+        }
+    }
+
+    s_fs_cur = fs;
+    ESP_LOGI(TAG, "Fallback-тракт переключён: FS=%lu, MCLK=%lu Гц (256*FS)",
+             (unsigned long)fs, (unsigned long)(256u * fs));
+    return ESP_OK;
 }
 
 esp_err_t es_ai_codec_init(i2c_master_bus_handle_t bus)
@@ -229,8 +271,15 @@ esp_err_t es_ai_codec_init(i2c_master_bus_handle_t bus)
         s_ai.dev = es8311_create(bus, s_ai.addr, 100000);
         ESP_RETURN_ON_FALSE(s_ai.dev, ESP_ERR_NO_MEM, TAG, "es8311_create");
 
+        /* [FIX] Было: I2S_STD_CLK_DEFAULT_CONFIG(32) — sample_rate_hz оставался
+         * равным 32 Гц, mclk_multiple=256 давал MCLK 8192 Гц, и
+         * i2s_std_calculate_clock отказывал ("sample rate is too small"),
+         * инициализация I2S1 падала, ИИ-тракт отключался. Теперь частота
+         * честная: ES_AI_FS (48000), MCLK = 256*48000 = 12,288 МГц. */
+        i2s_std_clk_config_t tx_clk = I2S_STD_CLK_DEFAULT_CONFIG(ES_AI_FS);
+        tx_clk.mclk_multiple = I2S_MCLK_MULTIPLE_256;   /* MCLK = 256*FS: 48000*256 = 12,288 МГц */
         i2s_std_config_t tx_cfg = {
-            .clk_cfg  = I2S_STD_CLK_DEFAULT_CONFIG(ES_AI_FS),
+            .clk_cfg  = tx_clk,
             .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO),
             .gpio_cfg = {
                 .mclk = ES_AI_MCLK_PIN,
@@ -273,8 +322,11 @@ esp_err_t es_ai_codec_init(i2c_master_bus_handle_t bus)
         /* RX: те же пины клоков (дуплексная пара одного контроллера —
          * совпадение пинов внутри контроллера допустимо). Если ES8311 нет,
          * RX остаётся единственным мастером и водит клоки сам. */
+        /* [FIX] Та же правка, что и в TX: частота ES_AI_FS вместо 32 Гц. */
+        i2s_std_clk_config_t rx_clk = I2S_STD_CLK_DEFAULT_CONFIG(ES_AI_FS);
+        rx_clk.mclk_multiple = I2S_MCLK_MULTIPLE_256;
         i2s_std_config_t rx_cfg = {
-            .clk_cfg  = I2S_STD_CLK_DEFAULT_CONFIG(ES_AI_FS),
+            .clk_cfg  = rx_clk,
             .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO),
             .gpio_cfg = {
                 .mclk = ES_AI_MCLK_PIN,
