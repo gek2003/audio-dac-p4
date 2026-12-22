@@ -24,7 +24,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "esp_log.h"
+#include "mem_report.h"
 #include "esp_timer.h"
 #include "nvs.h"
 #include "nvs_flash.h"
@@ -38,6 +38,7 @@
 #include "es9039q2m_esp32p4_driver.h"
 #include "codec_manager.h"
 #include "es_ai_codec.h"
+#include "xiaozhi_client.h"
 #include "i2s_out.h"
 #include "es9039_fir.h"
 #include "sd_card.h"
@@ -608,8 +609,17 @@ static void init_nvs(void)
 
 
 
+/* [xiaozhi] Колбэк состояния клиента — на файловом уровне:
+ * вложенные функции в C запрещены (дефект исходного патча исправлен). */
+static void xz_state_cb(xz_state_t st, void *arg)
+{
+    (void)arg;
+    ESP_LOGI("xz", "state=%s", xz_state_name(st));
+}
+
 void app_main(void)
 {
+    mem_report("app_main:start");
     init_nvs();
     ESP_LOGI(TAG, "audio_dac_p4: старт");
 
@@ -656,6 +666,19 @@ void app_main(void)
         ESP_LOGW("main", "ES9039Q2M: %s — Hi-Fi тракт недоступен (внешний DAC не подключён)",
                  esp_err_to_name(dac_err));
     }
+    
+    /* --- перенесено ВПЕРЁД: дисплею нужны internal DMA --- */
+    /* --- Графическая оболочка (дисплей HX8394 + тач GT911 на шине 'bus') ---
+     * Горизонтальная ориентация 1280x720, языки EN/RU (переключение в Настройках).
+     * Вкладка «Диагностика» раз в секунду опрашивает readback-регистры ЦАПа
+     * (es9039_diag_read) — путь B, без дополнительного пина. */
+    mem_report("before_ui");
+    esp_err_t uerr = ui_init(bus, &s_ui_hooks);
+    if (uerr != ESP_OK) {
+        /* Не фаталим: аудио-тракт должен работать и без экрана */
+        ESP_LOGW(TAG, "UI не поднялся: %s", esp_err_to_name(uerr));
+    }
+    mem_report("after_ui");
 
     /* --- Wi-Fi через сопроцессор ESP32-C6 ---
      * Креды из NVS (введены в UI и сохранены) применяются до старта стека. */
@@ -673,6 +696,15 @@ void app_main(void)
         ESP_LOGW(TAG, "Wi-Fi не подключился за 30 с (%s) — сеть недоступна",
                  esp_err_to_name(werr));
     }
+
+    /* [xiaozhi] Хуки музыки/TTS и старт клиента — всегда, независимо
+     * от результата Wi-Fi (дефект исходного патча исправлен: блок не
+     * должен жить внутри if (werr != ESP_OK)). */
+    static const xz_music_hooks_t mh = { .pause = decoder_pause, .resume = decoder_resume };
+    static const xz_tts_sink_t   ts = { .write = es_ai_assist_write };
+    xz_music_hooks_set(&mh);
+    xz_tts_sink_set(&ts);
+    xiaozhi_client_init(xz_state_cb, NULL);
 
     /* --- SD-карта: инициализация + USB MSC (карта как USB-диск ПК) --- */
     esp_err_t sderr = sd_card_init();
@@ -693,6 +725,7 @@ void app_main(void)
     /* SD-карта — источник по умолчанию: если готова и на ней есть аудиофайл,
      * играем его; иначе — сохранённый/дефолтный HTTP-URL. */
     persist_load_str(SRC_URL_NVS_KEY, s_url, sizeof(s_url));
+    mem_report("before_uac");
     ESP_ERROR_CHECK_WITHOUT_ABORT(uac_dev_init());
     if (usb_msc_owner() == USB_MSC_OWNER_APP) {
         char first_file[512];
@@ -729,15 +762,7 @@ void app_main(void)
         fir_apply_by_index(s_fir_sel);
     }
 
-    /* --- Графическая оболочка (дисплей HX8394 + тач GT911 на шине 'bus') ---
-     * Горизонтальная ориентация 1280x720, языки EN/RU (переключение в Настройках).
-     * Вкладка «Диагностика» раз в секунду опрашивает readback-регистры ЦАПа
-     * (es9039_diag_read) — путь B, без дополнительного пина. */
-    esp_err_t uerr = ui_init(bus, &s_ui_hooks);
-    if (uerr != ESP_OK) {
-        /* Не фаталим: аудио-тракт должен работать и без экрана */
-        ESP_LOGW(TAG, "UI не поднялся: %s", esp_err_to_name(uerr));
-    }
+    /* --- Графическая оболочка (UI инициализируется раньше) --- */
 
     /* --- Веб-пульт + DLNA-рендерер (P2-8) --------------------------------
      * Сервер на порту 80; DLNA регистрирует свои URIs в том же httpd —

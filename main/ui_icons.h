@@ -15,6 +15,7 @@ extern const lv_image_dsc_t ui_icon_tune;
 extern const lv_image_dsc_t ui_icon_network;
 extern const lv_image_dsc_t ui_icon_diag;
 extern const lv_image_dsc_t ui_icon_settings;
+extern const lv_image_dsc_t ui_icon_ai;
 #ifdef __cplusplus
 }
 #endif

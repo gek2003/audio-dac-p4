@@ -17,13 +17,13 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "driver/ledc.h"
-#include "esp_log.h"
+#include "mem_report.h"
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_mipi_dsi.h"
 #include "esp_ldo_regulator.h"  /* esp_hw_support: LDO API в v6.1 переехал сюда */
 #include "esp_lvgl_port.h"
-#include "esp_lcd_hx8394.h"             /* waveshare/esp_lcd_hx8394 (managed-компонент) */
+#include "esp_lcd_hx8394.h"     /* waveshare/esp_lcd_hx8394 (managed-компонент) */
 
 static const char *TAG = "ui_disp";
 
@@ -122,6 +122,7 @@ esp_err_t ui_display_init(void)
         .bits_per_pixel = 16,
         .vendor_config = &vendor_cfg,
     };
+    mem_report("before_hx8394");
     ESP_ERROR_CHECK(esp_lcd_new_panel_hx8394(s_dbi_io, &panel_cfg, &s_panel));
     ESP_ERROR_CHECK(esp_lcd_panel_reset(s_panel));
     ESP_ERROR_CHECK(esp_lcd_panel_init(s_panel));

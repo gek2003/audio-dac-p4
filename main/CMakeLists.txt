@@ -55,6 +55,8 @@ idf_component_register(
         "ota_upd.c"           # OTA-обновление прошивки (SD/URL)
         "usb_flash.c"         # флешка на OTG FS (GPIO24/25) как источник
         "ui.c"
+        "ui_ai_page.c"
+        "ui_icon_ai.c"
         "ui_display.c"
         "ui_touch.c"
         "ui_icons.c"          # плитки лаунчера
@@ -100,6 +102,7 @@ idf_component_register(
         app_update                   # esp_ota_* (ota_upd.c)
         esp-tls
         # --- managed-компоненты (имена с префиксом, как в managed_components/) ---
+        xiaozhi_client
         espressif__esp_audio_codec  # MP3/FLAC/WAV декодер
         lvgl__lvgl                  # LVGL 9.x
         espressif__esp_lvgl_port    # порт LVGL для esp_lcd

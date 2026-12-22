@@ -13,6 +13,7 @@
  */
 #pragma once
 
+#include "lvgl.h"
 #include <stdbool.h>
 #include <stddef.h>
 #include "esp_err.h"
@@ -57,6 +58,9 @@ typedef struct {
 
 /* bus — та же I2C-шина, что и для ЦАПа (GT911 сидит на ней же, 0x5D/0x14). */
 esp_err_t ui_init(i2c_master_bus_handle_t bus, const ui_hooks_t *hooks);
+
+lv_obj_t *ui_pub_textarea(lv_obj_t *parent, lv_coord_t x, lv_coord_t y,
+                          lv_coord_t w, bool pwd);
 
 /* Уровни каналов 0..1 для VU-метров (экран VU).
  * Вызывается из аудио-тракта (i2s_out.c); безопасно вызывать до ui_init —

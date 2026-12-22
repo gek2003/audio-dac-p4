@@ -49,6 +49,9 @@ static void vu_scale_imgs_init(void)
     s_douk_scale_dsc.data          = douk_scale_png_start;
 
     s_scales_inited = true;
+    ESP_LOGI(TAG, "VU scales inited: accu=%u bytes, douk=%u bytes",
+             (unsigned)(vu_scale_png_end - vu_scale_png_start),
+             (unsigned)(douk_scale_png_end - douk_scale_png_start));
 }
 
 #define VU_ASSET_W          524.0f
@@ -169,8 +172,13 @@ void vu_theme_load_nvs(void)
         uint8_t v = 0;
         if (nvs_get_u8(h, VU_NVS_KEY_THEME, &v) == ESP_OK && v < VU_THEME_COUNT) {
             s_theme = (vu_theme_t)v;
+            ESP_LOGI(TAG, "theme restored from NVS: %d", (int)v);
+        } else {
+            ESP_LOGW(TAG, "no/bad NVS value (v=%u), using default 0", v);
         }
         nvs_close(h);
+    } else {
+        ESP_LOGI(TAG, "no NVS namespace yet, using default theme 0");
     }
 }
 
@@ -567,6 +575,8 @@ void vibrate_needle(lv_obj_t *dial)
 void vu_set_theme(vu_theme_t theme)
 {
     if (theme >= VU_THEME_COUNT) return;
+    ESP_LOGI(TAG, "theme set: %d (douk=%d)", (int)theme,
+             s_palettes[(int)theme % VU_THEME_COUNT].is_douk);    
     s_theme = theme;
     vu_theme_save_nvs(theme);
 

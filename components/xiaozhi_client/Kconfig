@@ -1,0 +1,22 @@
+menu "Xiaozhi client"
+
+    config XZ_AFE_HIGH_PERF
+        bool "AFE high-perf mode (лучше эхоподавление, больше CPU)"
+        default y
+
+    config XZ_OPUS_BITRATE
+        int "Opus uplink bitrate (bit/s)"
+        default 24000
+        range 6000 64000
+
+    config XZ_PTT_RMS_THR
+        int "PTT VAD: порог RMS (int16, подстроить по своему микрофону)"
+        default 1400
+        range 100 30000
+
+    config XZ_PTT_SILENCE_MS
+        int "PTT VAD: пауза конца фразы (мс)"
+        default 1200
+        range 300 5000
+
+endmenu

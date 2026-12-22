@@ -28,7 +28,6 @@ static const char *TAG = "stations";
 
 #define STATIONS_NVS_NS   "radio"
 #define STATIONS_NVS_KEY  "stations"
-#define STATIONS_MAX      32                       /* 1+32*320 = 10.3K блоба, раздел NVS 24K */
 #define BLOB_CAP          (1 + STATIONS_MAX * (int)sizeof(station_t))
 
 /* Таблица встроенных пресетов (наименования как хочется видеть в списке).

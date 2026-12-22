@@ -51,7 +51,6 @@ esp_err_t uac_dev_init(void) {
     configASSERT(s_req);
     uac_device_config_t cfg = {
         .skip_tinyusb_init = true,   // композит MSC+UAC2: TinyUSB стартуем сами
-        .spk_itf_num = 1,
         .output_cb   = uac_output,
         .input_cb    = NULL,         // микрофона нет — проверим по 1.3.2, допускается ли NULL
         .set_mute_cb = uac_mute,

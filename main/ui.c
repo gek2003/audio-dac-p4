@@ -37,7 +37,8 @@
 #include "driver/jpeg_decode.h"        /* аппаратный JPEG-декодер P4 (esp_driver_jpeg) */
 #include "spectrum.h"
 #include "vu_meter.h"
-#include "ui_icons.h"               /* плитки лаунчера: 9 иконок ARGB8888 88x88 */
+#include "ui_icons.h"               /* плитки лаунчера: 10 иконок ARGB8888 88x88 */
+#include "ui_ai_page.h"
 
 #include <dirent.h>
 #include <sys/stat.h>
@@ -64,7 +65,8 @@ enum {
     STR_PLAYING, STR_USB_HOST, STR_UP, STR_PLAYLIST_OPEN, STR_TRACK,
     STR_RADIO, STR_ST_NAME, STR_ST_ADD, STR_ST_EMPTY, STR_ST_NOTHTTP,
     STR_SCAN, STR_SCANNING, STR_HIDDEN, STR_BL_TIMEOUT,
-    STR_STANDBY, STR_STANDBY_PLAYING, STR_SPECTRUM, STR_VU, STR_MENU, STR_NIGHT, STR_COUNT
+    STR_STANDBY, STR_STANDBY_PLAYING, STR_SPECTRUM, STR_VU, STR_MENU,
+    STR_NIGHT, STR_ASSIST, STR_COUNT
 } str_id_t;
 
 static const char *const S[STR_COUNT][2] = {
@@ -112,6 +114,7 @@ static const char *const S[STR_COUNT][2] = {
     [STR_SPECTRUM] = { "Spectrum", "Спектр" },
     [STR_VU]       = { "VU",       "VU" },
     [STR_MENU]     = { "Menu",     "Меню" },
+    [STR_ASSIST]   = { "Ассистент", "Assistant" },
     [STR_NIGHT]    = { "Night tint", "Ночной режим" },
 };
 
@@ -646,14 +649,20 @@ static lv_obj_t *make_textarea(lv_obj_t *c, lv_coord_t x, lv_coord_t y,
     return ta;
 }
 
+lv_obj_t *ui_pub_textarea(lv_obj_t *parent, lv_coord_t x, lv_coord_t y,
+                          lv_coord_t w, bool pwd)
+{
+    return make_textarea(parent, x, y, w, pwd);
+}
+
 static lv_obj_t *make_button(lv_obj_t *c, const char *txt, lv_coord_t x, lv_coord_t y,
                              lv_coord_t w, lv_event_cb_t cb)
 {
     lv_obj_t *btn = lv_btn_create(c);
-    lv_obj_set_size(btn, w, 52);
+    lv_obj_set_size(btn, w, 44);
     lv_obj_align(btn, LV_ALIGN_TOP_LEFT, x, y);
     lv_obj_t *lbl = lv_label_create(btn);
-    lv_obj_set_style_text_font(lbl, f_small(), 0);
+    lv_obj_set_style_text_font(lbl, f_norm(), 0);
     lv_label_set_text(lbl, txt);
     lv_obj_center(lbl);
     lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, NULL);
@@ -1238,13 +1247,14 @@ static void radio_arg_del_cb(lv_event_t *e)
 
 static void radio_refresh(void)
 {
+    if (!s_radio_list) return;
     lv_obj_t *old = s_radio_list;
     s_radio_list = NULL;
     lv_obj_del(old);
 
     s_radio_list = ui_list_create(lv_screen_active());
     lv_obj_set_size(s_radio_list, UI_W - 80, UI_H - 420);
-    lv_obj_align(s_radio_list, LV_ALIGN_TOP_MID, 0, 250);
+    lv_obj_align(s_radio_list, LV_ALIGN_TOP_MID, 0, 200);
 
     int n = stations_count();
     if (n == 0) {
@@ -1286,16 +1296,13 @@ static void build_radio(lv_obj_t *c)
     lv_obj_align(t, LV_ALIGN_TOP_MID, 0, 24);
 
     lv_obj_t *nt = lv_label_create(c);
-    lv_obj_set_style_text_font(nt, f_small(), 0);
+    lv_obj_set_style_text_font(nt, f_norm(), 0);
     lv_label_set_text(nt, S[STR_ST_NAME][s_lang]);
     lv_obj_align(nt, LV_ALIGN_TOP_LEFT, 40, 90);
 
     s_radio_name_ta = make_textarea(c, 40, 126, 420, false);
-    lv_textarea_set_placeholder_text(s_radio_name_ta,
-        s_lang == UI_LANG_RU ? "имя новой станции (можно пусто)"
-                             : "new station name (may be empty)");
 
-    make_button(c, S[STR_ST_ADD][s_lang], 40, 186, 480, on_radio_add);
+    make_button(c, S[STR_ST_ADD][s_lang], 40, 186, 300, on_radio_add);
 
     radio_refresh();
 }
@@ -1692,7 +1699,7 @@ static void build_settings(lv_obj_t *c)
 typedef enum {
     PAGE_LAUNCHER, PAGE_HOME, PAGE_RADIO, PAGE_FILTERS, PAGE_DIAG,
     PAGE_SETTINGS, PAGE_NETWORK, PAGE_FILES, PAGE_SPECTRUM, PAGE_VU,
-    PAGE_COUNT
+    PAGE_AI, PAGE_COUNT
 } ui_page_t;
 
 static ui_page_t s_cur_page = PAGE_LAUNCHER;
@@ -1728,7 +1735,7 @@ static void build_launcher(lv_obj_t *root)
 {
     static const struct {
         ui_page_t page; const lv_image_dsc_t *icon; int str_id;
-    } tiles[9] = {
+    } tiles[10] = {
         { PAGE_HOME,     &ui_icon_home,     STR_HOME     },
         { PAGE_RADIO,    &ui_icon_radio,    STR_RADIO    },
         { PAGE_FILES,    &ui_icon_files,    STR_FILES    },
@@ -1738,8 +1745,9 @@ static void build_launcher(lv_obj_t *root)
         { PAGE_NETWORK,  &ui_icon_network,  STR_NETWORK  },
         { PAGE_DIAG,     &ui_icon_diag,     STR_DIAG     },
         { PAGE_SETTINGS, &ui_icon_settings, STR_SETTINGS },
+        { PAGE_AI,       &ui_icon_ai,       STR_ASSIST   },
     };
-    /* Сетка 5x2 (второй ряд из 4 плиток центрируется — как в AOSP Launcher3).
+    /* Сетка 5x2 (второй ряд из 5 плиток центрируется — как в AOSP Launcher3).
        Иконка и подпись — единый вертикально центрированный блок (BubbleTextView):
        подпись прижата сразу под значком с зазором 6 px, одна строка с "..." */
     const int cols = 5, rows = 2, tile_w = 210, tile_h = 190, gap_x = 24, gap_y = 20;
@@ -1748,12 +1756,12 @@ static void build_launcher(lv_obj_t *root)
     const int start_x = (UI_W - grid_w) / 2;
     const int start_y = (UI_H - grid_h) / 2;
 
-    for (int i = 0; i < 9; i++) {
+    for (int i = 0; i < 10; i++) {
         int r = i / cols, c = i % cols;
         lv_obj_t *btn = lv_button_create(root);
         lv_obj_set_size(btn, tile_w, tile_h);
-        /* второй ряд неполный — центрируем, как в AOSP Launcher3 */
-        const int in_last = 9 - (rows - 1) * cols;              /* 4 плитки в последнем ряду */
+        /* второй ряд если неполный — центрируем, как в AOSP Launcher3 */
+        const int in_last = 10 - (rows - 1) * cols;              /* 5 плиток в последнем ряду */
         const int shift = (r == rows - 1) ?
                           (cols - in_last) * (tile_w + gap_x) / 2 : 0;
         lv_obj_set_pos(btn, start_x + shift + c * (tile_w + gap_x),
@@ -1839,6 +1847,7 @@ static void ui_rebuild(void)
     case PAGE_FILES:    build_files(page);    break;
     case PAGE_SPECTRUM: build_spectrum(page); break;
     case PAGE_VU:       build_vu(page);       break;
+    case PAGE_AI:     ui_ai_page_build(page); break;
     default: build_launcher(root); return;
     }
 
