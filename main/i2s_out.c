@@ -101,6 +101,8 @@ esp_err_t i2s_out_init(void)
 
     i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_AUTO, I2S_ROLE_MASTER);
     chan_cfg.auto_clear = true;             /* тишина при недогрузке DMA вместо шума */
+    chan_cfg.dma_frame_num = 256;           /* компактные DMA-буферы: 2 КБ/дескриптор */
+    chan_cfg.dma_desc_num  = 2;             /* 4 КБ на канал вместо дефолтных ~11,5 КБ */
     ESP_RETURN_ON_ERROR(i2s_new_channel(&chan_cfg, &s_i2s.tx, NULL), TAG, "new channel");
 
     /* Слот 32 бит: подаём данные MSB-first — DAC принимает 16/24/32-битные

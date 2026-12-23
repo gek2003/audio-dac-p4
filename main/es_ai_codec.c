@@ -247,6 +247,8 @@ esp_err_t es_ai_codec_init(i2c_master_bus_handle_t bus)
     /* --- I2S1: дуплексная пара TX+RX одним вызовом (общие клоки) --- */
     i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_1, I2S_ROLE_MASTER);
     chan_cfg.auto_clear = true;
+    chan_cfg.dma_frame_num = 256;           /* компактные DMA-буферы: 2 КБ/дескриптор */
+    chan_cfg.dma_desc_num  = 2;             /* 4 КБ на канал (TX+RX дуплекс) вместо ~11,5 КБ */
     ESP_RETURN_ON_ERROR(i2s_new_channel(&chan_cfg, &s_ai.tx, &s_ai.rx), TAG, "new channel");
     s_ai.i2s_ok = true;
 

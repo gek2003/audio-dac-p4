@@ -1359,6 +1359,24 @@ esp_err_t decoder_start(const char *url, decoder_type_t type, bool is_stream_hin
     if (url == NULL || strlen(url) >= sizeof(s_dec.url)) {
         return ESP_ERR_INVALID_ARG;
     }
+    /* [P2-22] Мёртвый listen2.vdfm.ru (301 + TLS-reset) мигрируем на
+     * listen.vdfm.ru в единой точке входа — покрывает и NVS-восстановление,
+     * и HTTP-пульт, и пресеты, где бы они ни брались. */
+    if (url && strstr(url, "listen2.vdfm.ru")) {
+        static char mig[512];
+        size_t n = 0;
+        for (const char *p = url; *p && n < sizeof(mig) - 1; ) {
+            if (strncmp(p, "listen2.vdfm.ru", 15) == 0) {
+                memcpy(mig + n, "listen.vdfm.ru", 14);
+                n += 14; p += 15;
+            } else {
+                mig[n++] = *p++;
+            }
+        }
+        mig[n] = '\0';
+        url = mig;   /* легально: переприсваиваем локальную копию параметра */
+        ESP_LOGW(TAG, "P2-22: URL мигрирован listen2 -> listen");
+    }
     if (s_dec.task != NULL) {
         return ESP_ERR_INVALID_STATE;   /* уже играет — сначала decoder_stop() */
     }
@@ -1385,7 +1403,8 @@ esp_err_t decoder_start(const char *url, decoder_type_t type, bool is_stream_hin
         s_dec.ring = xRingbufferCreateWithCaps(DEC_RING_SIZE, RINGBUF_TYPE_BYTEBUF,
                                                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if (s_dec.ring == NULL) {
-            s_dec.ring = xRingbufferCreate(DEC_RING_SIZE, RINGBUF_TYPE_BYTEBUF);
+            s_dec.ring = xRingbufferCreateWithCaps(DEC_RING_SIZE, RINGBUF_TYPE_BYTEBUF,
+                                                   MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         }
         if (s_dec.ring == NULL) {
             return ESP_ERR_NO_MEM;

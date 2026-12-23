@@ -135,6 +135,7 @@ esp_err_t xz_afe_start(void){
     if (!cfg) return ESP_ERR_NO_MEM;
     cfg->vad_init = false;          /* VAD — свой, клиентский (PTT) */
     cfg->memory_alloc_mode = AFE_MEMORY_ALLOC_MORE_PSRAM;   /* буферы AFE — в PSRAM */
+    cfg->aec_init = false;          /* ЭКСПЕРИМЕНТ: без AEC ради внутренней памяти; вернуть true, когда бюджет позволит */
 
     s.h = esp_afe_handle_from_config(cfg);
     s.d = s.h ? s.h->create_from_config(cfg) : NULL;

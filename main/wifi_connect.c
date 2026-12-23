@@ -26,6 +26,8 @@
 #include "freertos/event_groups.h"
 #include "nvs.h"
 #include "nvs_flash.h"
+#include "lwip/dns.h"
+#include "lwip/ip_addr.h"
 
 static const char *TAG = "wifi";
 static esp_netif_t *s_sta_netif = NULL;
@@ -77,6 +79,17 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
         xEventGroupSetBits(s_wifi_events, WIFI_CONNECTED_BIT);
         ESP_LOGI(TAG, "Получен IP: " IPSTR ", маска: " IPSTR,
                  IP2STR(&event->ip_info.ip), IP2STR(&event->ip_info.netmask));
+
+        /* [P2-22 DNS fix] DHCP-DNS роутера нестабилен — getaddrinfo то и дело
+         * падает с EAI_NONAME (202). Прописываем 8.8.8.8 детерминированно
+         * в оба слота, напрямую через lwIP (esp_netif_dns_info_t в IDF v6.1
+         * не содержит поля dns_server). */
+        ip_addr_t dns_fb;
+        if (ipaddr_aton("8.8.8.8", &dns_fb)) {
+            dns_setserver(0, &dns_fb);
+            dns_setserver(1, &dns_fb);
+            ESP_LOGI(TAG, "DNS: 8.8.8.8 в обоих слотах (обход P2-22)");
+        }
     }
 }
 

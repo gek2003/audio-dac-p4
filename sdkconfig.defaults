@@ -14,7 +14,11 @@ CONFIG_ESP32P4_SELECTS_REV_LESS_V3=n
 CONFIG_SPIRAM=y
 CONFIG_SPIRAM_SPEED_250M=y        # на Waveshare-примерах 250 МГц; если нестабильно — 200
 CONFIG_SPIRAM_USE_MALLOC=y
-CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=4096
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+# Малые не-DMA аллокации (TLS, lwIP, http-клиент) — в PSRAM: internal берегём
+# для DMA-острообходимого (I2S, DSI, esp-hosted SDIO). Резерв 16 КБ — запас DMA.
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0
+CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=16384
 
 # --- Дисплей HX8394 (waveshare/esp_lcd_hx8394) ---
 # Драйвер при дефолте сам создаёт легаси-I2C шину на GPIO7/8 и вешает
@@ -51,14 +55,13 @@ CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 # OTA: откат на предыдущий образ, если новая прошивка не подтверждена
 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 
-# P4d/P2-13: bench-тесты фоно-DSP в прошивке (минус ~7 КБ, если выключить)
-CONFIG_PHONO_DSP_TEST=y
-
 # P2-7 stage 1: UAC2 composite (R3: verify option names against usb_device_uac 1.3.2 Kconfig)
 # USB Device UAC (espressif/usb_device_uac 1.3.2)
 CONFIG_UAC_SPEAKER_CHANNEL_NUM=2
 CONFIG_UAC_SAMPLE_RATE=48000
 CONFIG_UAC_BIT_RESOLUTION_24_IN_32=y
+# UAC: микрофонный интерфейс не нужен (дескриптор — наш, композит MSC+UAC2)
+CONFIG_UAC_MIC_CHANNEL_NUM=0
 
 CONFIG_LV_USE_LODEPNG=y
 CONFIG_LV_CACHE_DEF_SIZE=2097152
@@ -69,16 +72,11 @@ CONFIG_LV_USE_CLIB_SPRINTF=y
 
 CONFIG_ESPTOOLPY_FLASHSIZE_32MB=y
 CONFIG_EH_HOST_PORT_DMA_PREFER_SPIRAM=y
-RESERVE_INTERNAL=32768
-
-# UAC: микрофонный интерфейс не нужен (дескриптор — наш, композит MSC+UAC2)
-CONFIG_UAC_MIC_CHANNEL_NUM=0
-
-# Мелкие аллокации — в internal, крупные и стеки — в PSRAM
-CONFIG_SPIRAM_USE_MALLOC=y
-CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
 
 # Wi-Fi: высвобождение internal RAM под UAC/декодер/httpd/AFE
 CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=6
 CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=0
-CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=1024
+
+# TLS: сжатые буферы рукопожатия — ssl_setup проходит при дефиците internal
+CONFIG_MBEDTLS_SSL_IN_CONTENT_LEN=2048
+CONFIG_MBEDTLS_SSL_OUT_CONTENT_LEN=1024

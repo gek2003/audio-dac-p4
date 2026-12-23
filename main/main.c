@@ -697,15 +697,6 @@ void app_main(void)
                  esp_err_to_name(werr));
     }
 
-    /* [xiaozhi] Хуки музыки/TTS и старт клиента — всегда, независимо
-     * от результата Wi-Fi (дефект исходного патча исправлен: блок не
-     * должен жить внутри if (werr != ESP_OK)). */
-    static const xz_music_hooks_t mh = { .pause = decoder_pause, .resume = decoder_resume };
-    static const xz_tts_sink_t   ts = { .write = es_ai_assist_write };
-    xz_music_hooks_set(&mh);
-    xz_tts_sink_set(&ts);
-    xiaozhi_client_init(xz_state_cb, NULL);
-
     /* --- SD-карта: инициализация + USB MSC (карта как USB-диск ПК) --- */
     esp_err_t sderr = sd_card_init();
     if (sderr == ESP_OK) {
@@ -773,6 +764,31 @@ void app_main(void)
     } else {
         ESP_LOGW(TAG, "web_ctrl не поднялся — DLNA тоже не запущен");
     }
+
+    /* [xiaozhi] Хуки музыки/TTS и старт клиента — ПОСЛЕДНИМ (P2-13 R2):
+     * ассистент (esp-sr/AFE) — крупнейший потребитель internal-памяти,
+     * поэтому UAC, декодер и httpd получают свою память раньше него.
+     * Вызывается всегда, независимо от результата Wi-Fi. */
+    static const xz_music_hooks_t mh = { .pause = decoder_pause, .resume = decoder_resume };
+    static const xz_tts_sink_t   ts = { .write = es_ai_assist_write };
+    xz_music_hooks_set(&mh);
+    xz_tts_sink_set(&ts);
+    /* Даём стриму завершить TLS-рукопожатие до того, как AFE заберёт internal.
+     * file_pos растёт только после успешного чтения из сокета — то есть после
+     * рукопожатия и первых байт потока (decoder_running() для этого не годится:
+     * он взводится сразу после decoder_start). */
+    uint64_t src_pos = 0;
+    int waited_ms = 0;
+    while (waited_ms < 15000) {
+        http_source_progress(&src_pos, NULL);
+        if (src_pos > 0) break;
+        vTaskDelay(pdMS_TO_TICKS(100));
+        waited_ms += 100;
+    }
+    ESP_LOGI(TAG, "Стрим: рукопожатие %s (%u мс, %llu байт прочитано)",
+             src_pos > 0 ? "OK" : "ТАЙМАУТ", waited_ms, (unsigned long long)src_pos);
+    xiaozhi_client_init(xz_state_cb, NULL);
+    mem_report("after_afe");
 
     /* OTA rollback: если запустилась новая прошивка (pending verify) и всё
      * поднялось до сюда — подтверждаем её; иначе после ребута загрузчик

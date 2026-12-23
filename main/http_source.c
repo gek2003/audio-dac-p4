@@ -254,7 +254,7 @@ static void file_source_task(void *arg)
 {
     (void)arg;
     const char *path = s_ctx.url + 7;    /* "file:///sdcard/..." -> "/sdcard/..." */
-    uint8_t *buf = heap_caps_malloc(HTTP_READ_BUF_SIZE, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    uint8_t *buf = heap_caps_malloc(HTTP_READ_BUF_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (buf == NULL) {
         ESP_LOGE(TAG, "Нет памяти под буфер чтения");
         notify(HTTP_SRC_ERROR);
@@ -317,7 +317,7 @@ static bool url_is_file(const char *url)
 static void http_source_task(void *arg)
 {
     (void)arg;
-    uint8_t *read_buf = heap_caps_malloc(HTTP_READ_BUF_SIZE, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    uint8_t *read_buf = heap_caps_malloc(HTTP_READ_BUF_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (read_buf == NULL) {
         ESP_LOGE(TAG, "Нет памяти под буфер чтения");
         notify(HTTP_SRC_ERROR);
@@ -343,7 +343,7 @@ static void http_source_task(void *arg)
         }
         s_ctx.is_stream = (content_len <= 0);
         if (s_ctx.icy_metaint > 0 && s_ctx.icy_meta_buf == NULL) {
-            s_ctx.icy_meta_buf = heap_caps_malloc(4097, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+            s_ctx.icy_meta_buf = heap_caps_malloc(4097, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         }
         if (retries == 0) {
             notify(HTTP_SRC_STARTED);

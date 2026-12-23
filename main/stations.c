@@ -37,7 +37,7 @@ static const char *TAG = "stations";
 static const station_t s_presets[] = {
     /* --- фавориты (RU) --- */
     { "Ретро FM",        "http://emgregion.hostingradio.ru:8064/moscow.retrofm.mp3"      },
-    { "Радио Дача",      "https://listen2.vdfm.ru:8000/dacha"                            },
+    { "Радио Дача",      "https://listen.vdfm.ru:8000/dacha"                             },
     { "Дорожное радио",  "https://dorognoe.hostingradio.ru/dorognoe"                     },
     /* --- российские сети (все MP3) --- */
     { "Европа Плюс",     "https://europaplus.hostingradio.ru:8030/ep128"                 },
@@ -130,7 +130,9 @@ static const struct { const char *old_url; const char *new_url; } s_migrate[] = 
     { "https://pub0301.101.ru:8443/stream/air/mp3/256/100",
       NULL },   /* удалить */
     { "http://vdfm.ru/dacha.mp3",
-      "https://listen2.vdfm.ru:8000/dacha" },
+      "https://listen.vdfm.ru:8000/dacha" },
+    { "https://listen2.vdfm.ru:8000/dacha",
+      "https://listen.vdfm.ru:8000/dacha" },   /* listen2 отдаёт 301 и TLS-сброс */
     { "http://stream.radiorada.ru/mp3",
       "https://dorognoe.hostingradio.ru/dorognoe" },
     { "http://ep-track.hostingradio.ru:8025/ep256256.mp3",
