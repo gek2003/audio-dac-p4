@@ -30,6 +30,16 @@
  *  впереди, стандарт I²S): 16 бит <<16, 24 бит <<8, 32 бит без изменений.
  *  Mono-каналы дублируются в оба слота.
  *
+ *  [P2-23] Fallback-тракт ES8311 всегда играет 48000 Гц: входные частоты,
+ *  отличные от 48к (44,1к и прочие), ресемплируются (rs_resample, линейная
+ *  интерполяция) ПЕРЕД конверсией в 32-битные слоты. Без ресемпла декодер
+ *  выдаёт 44100 сэмплов/с, DMA канала 48000 съедает их с дефицитом ~81 мс/с —
+ *  гарантированный underrun (прерывистое тремоло) и сдвиг высоты ~9%.
+ *
+ *  [P2-23] Декодер закреплён за CPU1 (xTaskCreatePinnedToCore): при плавающем
+ *  размещении задача могла попасть на CPU0 (LVGL, esp-hosted) и вытесняться —
+ *  подача в тракт падала до ~64%, звучала морзянка, экран голодал.
+ *
  *  Память (README esp_audio_codec): MP3 ~28 КБ heap, FLAC ~89 КБ heap,
  *  стек задачи декодера ~20 КБ.
  * ============================================================================
@@ -72,11 +82,11 @@ static const char *TAG = "decoder";
 #define DEC_OUT_BUF_MIN      (64 * 1024)    /* стартовый выходной буфер PCM */
 #define DEC_TASK_STACK       20480          /* ~20 КБ по рекомендации README компонента */
 #define DEC_TASK_PRIO        11
+#define DEC_TASK_CORE        1              /* [P2-23] CPU1: CPU0 занят LVGL/esp-hosted */
 #define DEC_STOP_DRAIN_MS    2000
 #define DEC_ACC_SIZE         (DEC_READ_CHUNK + 16 * 1024)  /* [P3-EOS] carry + чанк */
 
 #include "i2s_out.h"
-
 
 /* ====================== [P2-19] Xing/Info/VBRI-сканер ======================
  * MP3 VBR: заголовки Xing/Info (первый кадр: FRAMES/BYTES/TOC) и VBRI
@@ -197,8 +207,6 @@ static esp_audio_simple_dec_type_t detect_type(const char *url, decoder_type_t o
     /* Радиопоток без расширения: типичный Icecast — MP3 */
     return ESP_AUDIO_SIMPLE_DEC_TYPE_MP3;
 }
-
-
 
 /* ====================== [P2-19] Xing/Info/VBRI-сканер ====================== */
 
@@ -592,6 +600,58 @@ static bool xing_snap_restore(xing_scan_t *x, const char *url)
     return ok;
 }
 
+/* ====================== [P2-23] Ресемплинг fallback-тракта =================
+ * Канал ES8311 всегда играет 48000 Гц; входные частоты, отличные от 48к,
+ * ресемплируются линейной интерполяцией ПЕРЕД конверсией в 32-битные слоты.
+ * Без ресемпла декодер выдаёт 44100 сэмплов/с, DMA съедает 48000 —
+ * гарантированный underrun (тремоло) и сдвиг высоты ~9%. */
+
+static uint32_t s_rs_in_fs  = 44100;      /* исходная частота источника */
+static bool     s_rs_active = false;     /* ресемпл включён */
+static float    s_rs_frac   = 0.0f;      /* дробная позиция во входном кадре */
+static int16_t  s_rs_prev[2] = {0, 0};   /* последний пройденный кадр */
+
+static uint8_t *s_rs_buf = NULL;          /* выход ресемпла (int16 interleaved) */
+static uint32_t s_rs_buf_size = 0;
+
+/* Сброс состояния ресемплира на новом источнике (из decoder_start) */
+static void rs_reset(void)
+{
+    s_rs_in_fs  = 44100;
+    s_rs_active = false;
+    s_rs_frac   = 0.0f;
+    s_rs_prev[0] = s_rs_prev[1] = 0;
+}
+
+/* Линейная интерполяция in_fs -> 48000. in: int16 interleaved (n_in кадров),
+ * out: int16 interleaved ёмкостью out_frames кадров. ch: 1 или 2.
+ * Возврат: число записанных кадров на 48000. */
+static int rs_resample(const int16_t *in, int n_in, int16_t *out,
+                       int out_frames, int ch)
+{
+    const float step = (float)s_rs_in_fs / 48000.0f;
+    int w = 0, r = 0;
+    while (w < out_frames) {
+        while (s_rs_frac >= 1.0f) {
+            s_rs_frac -= 1.0f;
+            if (r >= n_in) return w;
+            s_rs_prev[0] = in[(size_t)r * ch];
+            if (ch > 1) s_rs_prev[1] = in[(size_t)r * ch + 1];
+            r++;
+        }
+        if (r >= n_in) return w;
+        float a = s_rs_frac;
+        for (int c = 0; c < ch; c++) {
+            float nxt = in[(size_t)r * ch + c];
+            float v = (1.0f - a) * (float)s_rs_prev[c] + a * nxt;
+            out[(size_t)w * ch + c] = (int16_t)v;
+        }
+        w++;
+        s_rs_frac += step;
+    }
+    return w;
+}
+
 /* ---------------------- Переключение частоты ------------------------------ */
 
 static uint32_t s_pending_fs;
@@ -609,18 +669,22 @@ static void apply_rate_with_dac(uint32_t fs)
     }
     s_pending_fs = fs;
     /* [P3-ROUTE] Hi-Fi DAC отсутствует — частоту ведём через fallback
-     * (ES8311), без SRC lock и mute ES9039. 48 кГц принимается нативно,
-     * прочие играются на 48000 (сдвиг высоты) до полного multi-rate. */
+     * (ES8311), без SRC lock и mute ES9039. Канал ES8311 всегда 48000:
+     * прочие частоты ресемплируем (P2-23) — без срыва тактов, тремоло
+     * и сдвига высоты. */
     if (!i2s_out_hifi_present_state()) {
-        esp_err_t fb_err = i2s_out_apply_fs(fs);
-        if (fb_err == ESP_OK) {
-            s_dec.current_fs = fs;
-            ESP_LOGI(TAG, "Частота воспроизведения (fallback ES8311): %lu Гц",
-                     (unsigned long)fs);
-        } else {
-            ESP_LOGW(TAG, "Fallback: FS %lu Гц не принята — играем на 48000 (сдвиг высоты)",
-                     (unsigned long)fs);
+        if (s_dec.current_fs != 48000) {
+            (void)i2s_out_apply_fs(48000);
+            ESP_LOGW(TAG, "Fallback: тракт 48000, вход %lu Гц%s",
+                     (unsigned long)fs,
+                     (fs != 48000) ? " — ресемплинг в 48000" : "");
         }
+        s_rs_in_fs = fs;
+        s_rs_active = (fs != 48000);
+        s_rs_frac = 0.0f;
+        s_rs_prev[0] = s_rs_prev[1] = 0;
+        /* current_fs оставляем ИСХОДНЫМ: прогресс и seek считаются в
+         * единицах источника, канал при этом играет 48000. */
         return;
     }
     esp_err_t err = es9039_switch_frequency(apply_rate_cb, NULL, 500, fs);
@@ -647,8 +711,6 @@ static void src_evt_cb(http_source_evt_t evt, void *user)
         s_src_ended = true;
     }
 }
-
-
 
 /* buf: PCM на выходе декодера (16/24/32 бит), out: массив int32 (L,R) */
 static size_t convert_to_32bit(const uint8_t *src, size_t src_len, uint8_t bits,
@@ -707,6 +769,32 @@ static size_t convert_to_32bit(const uint8_t *src, size_t src_len, uint8_t bits,
     return out_used;
 }
 
+/* [P2-23] Точка входа конверсии: при активном ресемпле PCM (16 бит)
+ * сначала приводится к 48000 Гц, затем к 32-битным слотам. Прочие
+ * битности (24/32) идут напрямую — ресемпл для них не требуется. */
+static size_t decoder_convert(const uint8_t *src, size_t src_len, uint8_t bits,
+                              uint8_t channel, uint8_t *dst, size_t dst_cap)
+{
+    if (!s_rs_active || bits != 16) {
+        return convert_to_32bit(src, src_len, bits, channel, dst, dst_cap);
+    }
+    size_t need = (size_t)(((uint64_t)src_len * 48000) / s_rs_in_fs) + 64;
+    if (need > s_rs_buf_size) {
+        uint8_t *b = heap_caps_malloc(need, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (b == NULL) b = malloc(need);
+        if (b == NULL) return convert_to_32bit(src, src_len, bits, channel, dst, dst_cap);
+        free(s_rs_buf);
+        s_rs_buf = b;
+        s_rs_buf_size = (uint32_t)need;
+    }
+    int ch = channel ? channel : 2;
+    int n_in = (int)(src_len / (2 * ch));
+    int cap  = (int)(s_rs_buf_size / (2 * ch));
+    int w = rs_resample((const int16_t *)src, n_in, (int16_t *)s_rs_buf, cap, ch);
+    if (w <= 0) return 0;
+    return convert_to_32bit(s_rs_buf, (size_t)w * 2 * ch, 16, channel, dst, dst_cap);
+}
+
 /* [P3-EOS] Прогон входного пакета через декодер. Ключевой фикс: декодер НЕ
  * сдвигает raw.buffer сам — байты, съеденные за вызов, возвращает в
  * raw.consumed, и продвигать вход обязан вызывающий. Старый код скармливал
@@ -755,10 +843,10 @@ static bool decode_run(esp_audio_simple_dec_raw_t *raw, bool *info_known)
         if (empty_flush) {
             /* флаш сделан: выписали (если было что) — и хватит */
             if (frame.decoded_size > 0) {
-                size_t out_len = convert_to_32bit(s_dec.pcm_buf, frame.decoded_size,
-                                                  s_dec.current_bits ? s_dec.current_bits : 16,
-                                                  s_dec.current_channel ? s_dec.current_channel : 2,
-                                                  s_dec.out_buf, s_dec.out_buf_size);
+                size_t out_len = decoder_convert(s_dec.pcm_buf, frame.decoded_size,
+                                                 s_dec.current_bits ? s_dec.current_bits : 16,
+                                                 s_dec.current_channel ? s_dec.current_channel : 2,
+                                                 s_dec.out_buf, s_dec.out_buf_size);
                 if (out_len > 0) i2s_out_write(s_dec.out_buf, out_len);
             }
             return true;
@@ -802,9 +890,9 @@ static bool decode_run(esp_audio_simple_dec_raw_t *raw, bool *info_known)
         if (by > 0) s_dec.samples += frame.decoded_size / (ch * by);
 
         /* [P3-PCM] конверсия из ОТДЕЛЬНОГО буфера декодера (без алиасинга) */
-        size_t out_len = convert_to_32bit(s_dec.pcm_buf, frame.decoded_size,
-                                          s_dec.current_bits ? s_dec.current_bits : 16,
-                                          ch, s_dec.out_buf, s_dec.out_buf_size);
+        size_t out_len = decoder_convert(s_dec.pcm_buf, frame.decoded_size,
+                                         s_dec.current_bits ? s_dec.current_bits : 16,
+                                         ch, s_dec.out_buf, s_dec.out_buf_size);
         if (out_len > 0) {
             i2s_out_write(s_dec.out_buf, out_len);
         }
@@ -1334,6 +1422,12 @@ cleanup:
         s_dec.acc_buf = NULL;
         s_dec.carry_len = 0;
     }
+    /* [P2-23] буфер выхода ресемпла */
+    if (s_rs_buf != NULL) {
+        free(s_rs_buf);
+        s_rs_buf = NULL;
+        s_rs_buf_size = 0;
+    }
     if (s_dec.read_buf != NULL) {
         free(s_dec.read_buf);
         s_dec.read_buf = NULL;
@@ -1388,6 +1482,8 @@ esp_err_t decoder_start(const char *url, decoder_type_t type, bool is_stream_hin
     s_dec.type_override = eff_type;
     s_dec.stop_requested = false;
     s_dec.current_fs = 0;
+    /* [P2-23] сброс состояния ресемплира на новом источнике */
+    rs_reset();
     /* P4c/P1-2: не будим PCM-порт при живом native (общие пины GPIO48/47) */
     if (!dsd_native_running()) {
         i2s_out_set_paused(false);
@@ -1431,8 +1527,10 @@ esp_err_t decoder_start(const char *url, decoder_type_t type, bool is_stream_hin
         }
     }
 
-    BaseType_t ok = xTaskCreate(decoder_task, "decoder", DEC_TASK_STACK, NULL,
-                                DEC_TASK_PRIO, &s_dec.task);
+    /* [P2-23] декодер живёт на CPU1: на CPU0 — LVGL и esp-hosted, декодер
+     * вытесняется и не успевает кормить тракт (underrun + мерцание экрана) */
+    BaseType_t ok = xTaskCreatePinnedToCore(decoder_task, "decoder", DEC_TASK_STACK, NULL,
+                                            DEC_TASK_PRIO, &s_dec.task, DEC_TASK_CORE);
     if (ok != pdPASS) {
         if (s_dec.ring != NULL) {
             http_source_stop();

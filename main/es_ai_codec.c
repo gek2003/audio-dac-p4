@@ -200,7 +200,10 @@ static esp_err_t es_ai_fallback_write(void *pcm, size_t bytes)
     }
     /* хук AEC-референса: левый канал УЖЕ усиленного буфера (пост-гейн),
      * так что референс совпадает с реально играющим звуком */
-    if (n > 0) {
+    /* [P2-24] ref-хук временно отключён: активирует AEC-путь AFE, который
+     * конкурирует с декодером за CPU1 (dec 880мкс/с, out 62%, тремоло).
+     * Вернуть после неблокирующего кольца референса.
+     if (n > 0) {
         static int16_t ref[2048];
         size_t off = 0;
         while (off < n) {
@@ -211,10 +214,11 @@ static esp_err_t es_ai_fallback_write(void *pcm, size_t bytes)
                 if (v > 32767) v = 32767; else if (v < -32768) v = -32768;
                 ref[i] = (int16_t)v;
             }
-            xz_ref_feed(ref, (int)chunk);
-            off += chunk;
+        xz_ref_feed(ref, (int)chunk);
+        off += chunk;
         }
     }
+    */
     size_t written = 0;
     esp_err_t err = i2s_channel_write(s_ai.tx, pcm, bytes, &written, -1);
     return (err == ESP_OK && written == bytes) ? ESP_OK : ESP_FAIL;
@@ -247,8 +251,8 @@ esp_err_t es_ai_codec_init(i2c_master_bus_handle_t bus)
     /* --- I2S1: дуплексная пара TX+RX одним вызовом (общие клоки) --- */
     i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_1, I2S_ROLE_MASTER);
     chan_cfg.auto_clear = true;
-    chan_cfg.dma_frame_num = 256;           /* компактные DMA-буферы: 2 КБ/дескриптор */
-    chan_cfg.dma_desc_num  = 2;             /* 4 КБ на канал (TX+RX дуплекс) вместо ~11,5 КБ */
+    chan_cfg.dma_frame_num = 511;           /* ~4 КБ/дескриптор */
+    chan_cfg.dma_desc_num  = 4;             /* ~16 КБ на канал ≈ 43 мс при 48к/32бит/стерео */
     ESP_RETURN_ON_ERROR(i2s_new_channel(&chan_cfg, &s_ai.tx, &s_ai.rx), TAG, "new channel");
     s_ai.i2s_ok = true;
 
