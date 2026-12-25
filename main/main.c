@@ -622,7 +622,6 @@ void app_main(void)
     mem_report("app_main:start");
     init_nvs();
     ESP_LOGI(TAG, "audio_dac_p4: старт");
-
     /* --- I²C-шина + устройство ЦАПа --- */
     i2c_master_bus_config_t bus_cfg = {
         .i2c_port = -1,   /* автоподбор порта */

@@ -384,7 +384,8 @@ SetAVTransportURI через `audio_user_set_source_url()` (тот же путь
 
 idf.py fullclean
 idf.py reconfigure
-idf.py build flash
+idf.py build
+idf.py -p COM4 flash monitor 
 
 Без `fullclean` CMake может использовать закэшированные пути к старым компонентам.
 
