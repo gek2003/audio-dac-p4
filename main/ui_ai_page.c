@@ -97,7 +97,7 @@ void ui_ai_page_build(lv_obj_t *parent){
     lv_obj_set_style_text_color(l1, lv_color_hex(0x9AA3B2), 0);
     lv_obj_set_style_text_font(l1, &ui_font_ru_28, 0);        /* [P2-24-fix] */
     lv_obj_set_pos(l1, 24, 76);
-    ta_url = ui_pub_textarea(parent, 24, 102, 560, false);
+    ta_url = ui_pub_textarea(parent, 24, 116, 560, false);
     lv_obj_set_style_text_font(ta_url, &ui_font_ru_28, 0);    /* [P2-24-fix] */
     lv_obj_add_event_cb(ta_url, on_del_ta_url, LV_EVENT_DELETE, NULL);
 
@@ -106,8 +106,8 @@ void ui_ai_page_build(lv_obj_t *parent){
     lv_label_set_text(l2, en ? "Access token" : "Токен доступа");
     lv_obj_set_style_text_color(l2, lv_color_hex(0x9AA3B2), 0);
     lv_obj_set_style_text_font(l2, &ui_font_ru_28, 0);        /* [P2-24-fix] */
-    lv_obj_set_pos(l2, 24, 168);
-    ta_tok = ui_pub_textarea(parent, 24, 194, 560, true);
+    lv_obj_set_pos(l2, 24, 172);
+    ta_tok = ui_pub_textarea(parent, 24, 210, 560, true);
     lv_obj_set_style_text_font(ta_tok, &ui_font_ru_28, 0);    /* [P2-24-fix] */
     lv_obj_add_event_cb(ta_tok, on_del_ta_tok, LV_EVENT_DELETE, NULL);
 
@@ -119,32 +119,35 @@ void ui_ai_page_build(lv_obj_t *parent){
     /* Кнопки: Сохранить, Подключить, Разбудить/Стоп */
     lv_obj_t *row = lv_obj_create(parent);
     lv_obj_remove_style_all(row);
-    lv_obj_set_size(row, 560, 64);
-    lv_obj_set_pos(row, 24, 264);
+    lv_obj_set_size(row, 720, 64);
+    lv_obj_set_pos(row, 24, 280);
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
     lv_obj_set_style_pad_column(row, 12, 0);   /* зазор между элементами flex-ряда */
 
     lv_obj_t *b1 = lv_btn_create(row);
-    lv_obj_set_size(b1, 140, 56);
+    lv_obj_set_size(b1, LV_SIZE_CONTENT, 56);
     lv_obj_add_event_cb(b1, on_save, LV_EVENT_CLICKED, NULL);
     lv_obj_t *bl1 = lv_label_create(b1);
     lv_label_set_text(bl1, en ? "Save" : "Сохранить");
-    lv_obj_set_style_text_font(bl1, &ui_font_ru_28, 0);       /* [P2-24-fix] */
+    lv_obj_set_style_text_font(bl1, &ui_font_ru_28, 0);
+    lv_obj_center(bl1);       /* [P2-24-fix] */
 
     lv_obj_t *b2 = lv_btn_create(row);
-    lv_obj_set_size(b2, 180, 56);
+    lv_obj_set_size(b2, LV_SIZE_CONTENT, 56);
     lv_obj_add_event_cb(b2, on_connect, LV_EVENT_CLICKED, NULL);
     lv_obj_t *bl2 = lv_label_create(b2);
     lv_label_set_text(bl2, en ? "Connect" : "Подключить");
-    lv_obj_set_style_text_font(bl2, &ui_font_ru_28, 0);       /* [P2-24-fix] */
+    lv_obj_set_style_text_font(bl2, &ui_font_ru_28, 0);
+    lv_obj_center(bl2);       /* [P2-24-fix] */
 
     btn_ptt = lv_btn_create(row);
-    lv_obj_set_size(btn_ptt, 200, 56);
+    lv_obj_set_size(btn_ptt, LV_SIZE_CONTENT, 56);
     lv_obj_set_style_bg_color(btn_ptt, lv_color_hex(0x1E88E5), 0);
     lv_obj_add_event_cb(btn_ptt, on_ptt, LV_EVENT_CLICKED, NULL);
     lbl_ptt = lv_label_create(btn_ptt);
     lv_label_set_text(lbl_ptt, en ? "Wake" : "Разбудить");
-    lv_obj_set_style_text_font(lbl_ptt, &ui_font_ru_28, 0);   /* [P2-24-fix] */
+    lv_obj_set_style_text_font(lbl_ptt, &ui_font_ru_28, 0);
+    lv_obj_center(lbl_ptt);   /* [P2-24-fix] */
     lv_obj_add_event_cb(lbl_ptt, on_del_ptt_lbl, LV_EVENT_DELETE, NULL);
     lv_obj_add_event_cb(btn_ptt, on_del_ptt_btn, LV_EVENT_DELETE, NULL);
 

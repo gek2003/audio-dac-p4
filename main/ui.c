@@ -983,7 +983,7 @@ static void build_network(lv_obj_t *c)
     lv_label_set_text(l1, S[STR_WIFI_SSID][s_lang]);
     lv_obj_align(l1, LV_ALIGN_TOP_LEFT, 40, 40);
 
-    s_ssid_ta = make_textarea(c, 40, 76, 420, false);
+    s_ssid_ta = make_textarea(c, 40, 100, 420, false);
     if (s_hooks.get_wifi_ssid) {
         lv_textarea_set_text(s_ssid_ta, s_hooks.get_wifi_ssid());
     }
@@ -991,20 +991,21 @@ static void build_network(lv_obj_t *c)
     lv_obj_t *l2 = lv_label_create(c);
     lv_obj_set_style_text_font(l2, f_norm(), 0);
     lv_label_set_text(l2, S[STR_PASSWORD][s_lang]);
-    lv_obj_align(l2, LV_ALIGN_TOP_LEFT, 40, 140);
+    lv_obj_align(l2, LV_ALIGN_TOP_LEFT, 40, 172);
 
-    s_pass_ta = make_textarea(c, 40, 176, 420, true);
+    s_pass_ta = make_textarea(c, 40, 232, 420, true);
     lv_textarea_set_placeholder_text(s_pass_ta,
         s_lang == UI_LANG_RU ? "(пусто = открытая сеть)" : "(empty = open network)");
 
-    make_button(c, S[STR_CONNECT][s_lang], 40, 240, 220, on_wifi_apply);
+    make_button(c, S[STR_CONNECT][s_lang], 40, 304, LV_SIZE_CONTENT, on_wifi_apply);
 
     /* --- скан сетей: кнопка, подпись-статус, список результатов --- */
-    s_wifi_scan_btn = make_button(c, S[STR_SCAN][s_lang], 280, 240, 180, on_wifi_scan);
+    s_wifi_scan_btn = make_button(c, S[STR_SCAN][s_lang], 320, 304, LV_SIZE_CONTENT, on_wifi_scan);
     s_wifi_scan_lbl = lv_label_create(c);
     lv_obj_set_style_text_font(s_wifi_scan_lbl, f_norm(), 0);
     lv_obj_set_style_text_opa(s_wifi_scan_lbl, LV_OPA_60, 0);
-    lv_obj_align(s_wifi_scan_lbl, LV_ALIGN_TOP_LEFT, 480, 252);
+    lv_obj_align(s_wifi_scan_lbl, LV_ALIGN_TOP_LEFT, 620, 316);
+    lv_label_set_text(s_wifi_scan_lbl, "");   /* иначе LVGL пишет дефолтное "Text" */
 
     /* --- URL источника (справа) --- */
     lv_obj_t *l3 = lv_label_create(c);
@@ -1012,14 +1013,16 @@ static void build_network(lv_obj_t *c)
     lv_label_set_text(l3, S[STR_SRC_URL][s_lang]);
     lv_obj_align(l3, LV_ALIGN_TOP_LEFT, 520, 40);
 
-    s_url_ta = make_textarea(c, 520, 76, 700, false);
+    s_url_ta = make_textarea(c, 520, 100, 700, false);
     if (s_hooks.get_source) lv_textarea_set_text(s_url_ta, s_hooks.get_source());
 
-    make_button(c, S[STR_APPLY][s_lang], 520, 140, 220, on_url_apply);
+    make_button(c, S[STR_APPLY][s_lang], 520, 168, LV_SIZE_CONTENT, on_url_apply);
 
     lv_obj_t *hint = lv_label_create(c);
     lv_obj_set_style_text_font(hint, f_norm(), 0);
     lv_obj_set_style_text_opa(hint, LV_OPA_60, 0);
+    lv_obj_set_width(hint, UI_W - 80);
+    lv_label_set_long_mode(hint, LV_LABEL_LONG_WRAP);
     lv_label_set_text(hint,
         "SSID + пароль сохраняются в NVS, подключаются сразу.\n"
         "URL: файл с NAS/ПК или поток радио; применить — декодер перезапустится.");
@@ -1306,9 +1309,9 @@ static void build_radio(lv_obj_t *c)
 
     s_radio_name_ta = make_textarea(c, 40, 150, 420, false);   /* было 126 */
 
-    make_button(c, S[STR_ST_ADD][s_lang], 40, 204, 300, on_radio_add); /* было 186 */
+    make_button(c, S[STR_ST_ADD][s_lang], 40, 204, LV_SIZE_CONTENT, on_radio_add); /* было 186 */ 
 
-    radio_refresh();
+    radio_refresh(); 
 }
 
 /* --- VU-метры: отдельный полноэкранный режим (1280x720) ------------------- */
@@ -1491,13 +1494,13 @@ static void build_home(lv_obj_t *c)
     lv_label_set_long_mode(s_artist_lbl, LV_LABEL_LONG_DOT);
     lv_obj_set_width(s_artist_lbl, UI_W - 480);
     lv_label_set_text(s_artist_lbl, "");
-    lv_obj_align(s_artist_lbl, LV_ALIGN_TOP_MID, 0, 284);
+    lv_obj_align(s_artist_lbl, LV_ALIGN_TOP_MID, 0, 302);
 
     lv_obj_t *src_t = lv_label_create(c);
     lv_obj_set_style_text_font(src_t, f_norm(), 0);
     lv_obj_set_style_text_opa(src_t, LV_OPA_60, 0);
     lv_label_set_text(src_t, S[STR_SOURCE][s_lang]);
-    lv_obj_align(src_t, LV_ALIGN_TOP_MID, 0, 314);
+    lv_obj_align(src_t, LV_ALIGN_TOP_MID, 0, 364);
 
     s_src_lbl = lv_label_create(c);
     lv_obj_set_style_text_font(s_src_lbl, f_norm(), 0);
@@ -1505,12 +1508,12 @@ static void build_home(lv_obj_t *c)
     lv_label_set_long_mode(s_src_lbl, LV_LABEL_LONG_DOT);
     lv_obj_set_width(s_src_lbl, UI_W - 480);
     lv_label_set_text(s_src_lbl, s_hooks.get_source ? s_hooks.get_source() : S[STR_NONE][s_lang]);
-    lv_obj_align(s_src_lbl, LV_ALIGN_TOP_MID, 0, 340);
+    lv_obj_align(s_src_lbl, LV_ALIGN_TOP_MID, 0, 424);
 
     /* --- управление воспроизведением: prev / play-pause / next --- */
     s_prev_btn = lv_btn_create(c);
     lv_obj_set_size(s_prev_btn, 88, 64);
-    lv_obj_align(s_prev_btn, LV_ALIGN_TOP_MID, -160, 380);
+    lv_obj_align(s_prev_btn, LV_ALIGN_TOP_MID, -160, 484);
     s_prev_icon = lv_label_create(s_prev_btn);
     lv_obj_set_style_text_font(s_prev_icon, f_icon_big(), 0);
     lv_label_set_text(s_prev_icon, LV_SYMBOL_PREV);
@@ -1519,7 +1522,7 @@ static void build_home(lv_obj_t *c)
 
     s_pp_btn = lv_btn_create(c);
     lv_obj_set_size(s_pp_btn, 120, 64);
-    lv_obj_align(s_pp_btn, LV_ALIGN_TOP_MID, 0, 380);
+    lv_obj_align(s_pp_btn, LV_ALIGN_TOP_MID, 0, 484);
     s_pp_icon = lv_label_create(s_pp_btn);
     lv_obj_set_style_text_font(s_pp_icon, f_icon_big(), 0);
     lv_label_set_text(s_pp_icon, LV_SYMBOL_PLAY);
@@ -1528,7 +1531,7 @@ static void build_home(lv_obj_t *c)
 
     s_next_btn = lv_btn_create(c);
     lv_obj_set_size(s_next_btn, 88, 64);
-    lv_obj_align(s_next_btn, LV_ALIGN_TOP_MID, 160, 380);
+    lv_obj_align(s_next_btn, LV_ALIGN_TOP_MID, 160, 484);
     lv_obj_t *nxt_icon = lv_label_create(s_next_btn);
     lv_obj_set_style_text_font(nxt_icon, f_icon_big(), 0);
     lv_label_set_text(nxt_icon, LV_SYMBOL_NEXT);
@@ -1538,7 +1541,7 @@ static void build_home(lv_obj_t *c)
     /* прогресс файла: слайдер — тап/драг = перемотка (MP3/DSD) */
     s_prog_bar = lv_slider_create(c);
     lv_obj_set_size(s_prog_bar, 700, 26);
-    lv_obj_align(s_prog_bar, LV_ALIGN_TOP_MID, 0, 494);
+    lv_obj_align(s_prog_bar, LV_ALIGN_TOP_MID, 0, 564);
     lv_slider_set_range(s_prog_bar, 0, 1000);
     lv_obj_add_event_cb(s_prog_bar, on_prog_slider, LV_EVENT_PRESSING, NULL);
     lv_obj_add_event_cb(s_prog_bar, on_prog_slider, LV_EVENT_RELEASED, NULL);
@@ -1546,7 +1549,7 @@ static void build_home(lv_obj_t *c)
     lv_obj_set_style_text_font(s_prog_lbl, f_norm(), 0);
     lv_obj_set_style_text_opa(s_prog_lbl, LV_OPA_60, 0);
     lv_label_set_text(s_prog_lbl, "");
-    lv_obj_align(s_prog_lbl, LV_ALIGN_TOP_MID, 0, 524);
+    lv_obj_align(s_prog_lbl, LV_ALIGN_TOP_MID, 0, 600);
 }
 
 static void build_filters(lv_obj_t *c)
@@ -1562,22 +1565,24 @@ static void build_filters(lv_obj_t *c)
         "Preset 0\nPreset 1\nPreset 2\nPreset 3\n"
         "Preset 4\nPreset 5\nPreset 6\nPreset 7");
     lv_dropdown_set_selected(s_reg_dd, s_hooks.get_filter ? s_hooks.get_filter() : 0);
+    lv_dropdown_set_symbol(s_reg_dd, NULL);
     lv_obj_set_size(s_reg_dd, 280, 44);
-    lv_obj_align(s_reg_dd, LV_ALIGN_TOP_LEFT, 40, 76);
+    lv_obj_align(s_reg_dd, LV_ALIGN_TOP_LEFT, 40, 100);
     lv_obj_add_event_cb(s_reg_dd, on_reg_dd, LV_EVENT_VALUE_CHANGED, NULL);
 
     lv_obj_t *t2 = lv_label_create(c);
     lv_obj_set_style_text_font(t2, f_norm(), 0);
     lv_label_set_text(t2, S[STR_CUSTOM_FIR][s_lang]);
-    lv_obj_align(t2, LV_ALIGN_TOP_LEFT, 40, 150);
+    lv_obj_align(t2, LV_ALIGN_TOP_LEFT, 40, 156);
 
     s_fir_dd = lv_dropdown_create(c);
     lv_dropdown_set_options(s_fir_dd,
         "Auto (per stream)\nBuilt-in (Reg 88)\nC-BRICK 44.1k\nC-BRICK 48k\nC-BRICK 96k\n"
         "C-SLOW 44.1k\nC-SLOW 48k\nC-SLOW 96k");
     lv_dropdown_set_selected(s_fir_dd, s_hooks.get_fir ? s_hooks.get_fir() : 0);
+    lv_dropdown_set_symbol(s_fir_dd, NULL);
     lv_obj_set_size(s_fir_dd, 280, 44);
-    lv_obj_align(s_fir_dd, LV_ALIGN_TOP_LEFT, 40, 186);
+    lv_obj_align(s_fir_dd, LV_ALIGN_TOP_LEFT, 40, 216);
     lv_obj_add_event_cb(s_fir_dd, on_fir_dd, LV_EVENT_VALUE_CHANGED, NULL);
 
     lv_obj_t *hint = lv_label_create(c);
@@ -1627,18 +1632,19 @@ static void build_settings(lv_obj_t *c)
     s_lang_dd = lv_dropdown_create(c);
     lv_dropdown_set_options(s_lang_dd, "English\nРусский");
     lv_dropdown_set_selected(s_lang_dd, (int)s_lang);
+    lv_dropdown_set_symbol(s_lang_dd, NULL);
     lv_obj_set_size(s_lang_dd, 220, 44);
-    lv_obj_align(s_lang_dd, LV_ALIGN_TOP_LEFT, 40, 76);
+    lv_obj_align(s_lang_dd, LV_ALIGN_TOP_LEFT, 40, 100);
     lv_obj_add_event_cb(s_lang_dd, on_lang_dd, LV_EVENT_VALUE_CHANGED, NULL);
 
     lv_obj_t *b = lv_label_create(c);
     lv_obj_set_style_text_font(b, f_norm(), 0);
     lv_label_set_text(b, S[STR_BRIGHTNESS][s_lang]);
-    lv_obj_align(b, LV_ALIGN_TOP_LEFT, 40, 150);
+    lv_obj_align(b, LV_ALIGN_TOP_LEFT, 40, 156);
 
     lv_obj_t *sl = lv_slider_create(c);
     lv_obj_set_size(sl, 400, 24);
-    lv_obj_align(sl, LV_ALIGN_TOP_LEFT, 40, 186);
+    lv_obj_align(sl, LV_ALIGN_TOP_LEFT, 40, 216);
     lv_slider_set_range(sl, 0, 100);
     lv_slider_set_value(sl, ui_display_brightness_get(), LV_ANIM_OFF);
     lv_obj_add_event_cb(sl, on_br_slider, LV_EVENT_VALUE_CHANGED, NULL);
@@ -1647,7 +1653,7 @@ static void build_settings(lv_obj_t *c)
     lv_obj_t *t2 = lv_label_create(c);
     lv_obj_set_style_text_font(t2, f_norm(), 0);
     lv_label_set_text(t2, S[STR_BL_TIMEOUT][s_lang]);
-    lv_obj_align(t2, LV_ALIGN_TOP_LEFT, 40, 250);
+    lv_obj_align(t2, LV_ALIGN_TOP_LEFT, 40, 260);
 
     s_bl_to_dd = lv_dropdown_create(c);
     lv_dropdown_set_options(s_bl_to_dd,
@@ -1657,15 +1663,16 @@ static void build_settings(lv_obj_t *c)
         if (s_bl_options_ms[i] == s_idle_timeout_ms) idx = i;
     }
     lv_dropdown_set_selected(s_bl_to_dd, idx);
+    lv_dropdown_set_symbol(s_bl_to_dd, NULL);
     lv_obj_set_size(s_bl_to_dd, 220, 44);
-    lv_obj_align(s_bl_to_dd, LV_ALIGN_TOP_LEFT, 40, 286);
+    lv_obj_align(s_bl_to_dd, LV_ALIGN_TOP_LEFT, 40, 320);
     lv_obj_add_event_cb(s_bl_to_dd, on_bl_timeout_dd, LV_EVENT_VALUE_CHANGED, NULL);
 
     /* --- спящий режим: панель Sleep In + Wi-Fi off --- */
     lv_obj_t *st = lv_label_create(c);
     lv_obj_set_style_text_font(st, f_norm(), 0);
     lv_label_set_text(st, S[STR_STANDBY][s_lang]);
-    lv_obj_align(st, LV_ALIGN_TOP_LEFT, 40, 336);
+    lv_obj_align(st, LV_ALIGN_TOP_LEFT, 40, 400);
 
     s_standby_dd = lv_dropdown_create(c);
     lv_dropdown_set_options(s_standby_dd, "Never\n5 minutes\n15 minutes\n30 minutes");
@@ -1674,28 +1681,32 @@ static void build_settings(lv_obj_t *c)
         if (s_standby_options_ms[i] == s_standby_timeout_ms) sidx = i;
     }
     lv_dropdown_set_selected(s_standby_dd, sidx);
+    lv_dropdown_set_symbol(s_standby_dd, NULL);
     lv_obj_set_size(s_standby_dd, 220, 44);
-    lv_obj_align(s_standby_dd, LV_ALIGN_TOP_LEFT, 40, 372);
+    lv_obj_align(s_standby_dd, LV_ALIGN_TOP_LEFT, 40, 464);
     lv_obj_add_event_cb(s_standby_dd, on_standby_dd, LV_EVENT_VALUE_CHANGED, NULL);
 
     /* --- ночной режим: подложка поверх всего UI --- */
     lv_obj_t *nt = lv_label_create(c);
     lv_obj_set_style_text_font(nt, f_norm(), 0);
     lv_label_set_text(nt, S[STR_NIGHT][s_lang]);
-    lv_obj_align(nt, LV_ALIGN_TOP_LEFT, 40, 422);
+    lv_obj_align(nt, LV_ALIGN_TOP_LEFT, 40, 524);
 
     s_night_dd = lv_dropdown_create(c);
     lv_dropdown_set_options(s_night_dd, "Off\n40%\n60%\n80%");
     lv_dropdown_set_selected(s_night_dd, s_night_idx);
+    lv_dropdown_set_symbol(s_night_dd, NULL);
     lv_obj_set_size(s_night_dd, 220, 44);
-    lv_obj_align(s_night_dd, LV_ALIGN_TOP_LEFT, 40, 458);
+    lv_obj_align(s_night_dd, LV_ALIGN_TOP_LEFT, 40, 584);
     lv_obj_add_event_cb(s_night_dd, on_night_dd, LV_EVENT_VALUE_CHANGED, NULL);
 
     lv_obj_t *hint = lv_label_create(c);
     lv_obj_set_style_text_font(hint, f_norm(), 0);
     lv_obj_set_style_text_opa(hint, LV_OPA_60, 0);
+    lv_obj_set_width(hint, UI_W - 80);
+    lv_label_set_long_mode(hint, LV_LABEL_LONG_WRAP);
     lv_label_set_text(hint,
-        "0% выкл, 100% макс. Тайм-аут — гашение без касаний (tap будит).");
+        "0% выкл, 100% макс. Тайм-аут — гашение без касаний.");
     lv_obj_align(hint, LV_ALIGN_BOTTOM_LEFT, 40, -24);
 }
 
@@ -1869,7 +1880,7 @@ static void ui_rebuild(void)
 
     lv_obj_t *fab_lbl = lv_label_create(s_home_fab);
     lv_obj_set_style_text_font(fab_lbl, f_small(), 0);
-    lv_label_set_text_fmt(fab_lbl, "%s %s", LV_SYMBOL_HOME, S[STR_MENU][s_lang]);
+    lv_label_set_text(fab_lbl, S[STR_MENU][s_lang]);
     lv_obj_center(fab_lbl);
     lv_obj_add_event_cb(s_home_fab, on_back_to_launcher, LV_EVENT_CLICKED, NULL);
 }
