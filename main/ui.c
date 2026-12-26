@@ -114,7 +114,7 @@ static const char *const S[STR_COUNT][2] = {
     [STR_SPECTRUM] = { "Spectrum", "Спектр" },
     [STR_VU]       = { "VU",       "VU" },
     [STR_MENU]     = { "Menu",     "Меню" },
-    [STR_ASSIST]   = { "Ассистент", "Assistant" },
+    [STR_ASSIST]   = { "Assistant", "Ассистент" },
     [STR_NIGHT]    = { "Night tint", "Ночной режим" },
 };
 
@@ -1299,10 +1299,14 @@ static void build_radio(lv_obj_t *c)
     lv_obj_set_style_text_font(nt, f_norm(), 0);
     lv_label_set_text(nt, S[STR_ST_NAME][s_lang]);
     lv_obj_align(nt, LV_ALIGN_TOP_LEFT, 40, 90);
+    lv_obj_set_width(nt, 420);                       /* ширина как у textarea ниже */
+    lv_obj_set_height(nt, LV_SIZE_CONTENT);          /* высота по содержимому, не зажимать */
+    lv_obj_set_style_text_line_space(nt, 6, 0);      /* зазор между строками */
+    lv_label_set_long_mode(nt, LV_LABEL_LONG_DOT);   /* длинные имена — с многоточием */
 
-    s_radio_name_ta = make_textarea(c, 40, 126, 420, false);
+    s_radio_name_ta = make_textarea(c, 40, 150, 420, false);   /* было 126 */
 
-    make_button(c, S[STR_ST_ADD][s_lang], 40, 186, 300, on_radio_add);
+    make_button(c, S[STR_ST_ADD][s_lang], 40, 204, 300, on_radio_add); /* было 186 */
 
     radio_refresh();
 }
@@ -1799,7 +1803,6 @@ static void build_launcher(lv_obj_t *root)
         lv_label_set_long_mode(lbl, LV_LABEL_LONG_DOT);
         lv_obj_set_width(lbl, tile_w - 16);
         lv_label_set_text(lbl, S[tiles[i].str_id][s_lang]);
-
         lv_obj_add_event_cb(btn, on_tile_click, LV_EVENT_CLICKED,
                             (void *)(intptr_t)tiles[i].page);
     }

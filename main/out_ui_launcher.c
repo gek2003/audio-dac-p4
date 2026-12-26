@@ -1782,6 +1782,17 @@ static void build_launcher(lv_obj_t *root)
 
         lv_obj_t *lbl = lv_label_create(btn);
         lv_obj_set_style_text_font(lbl, &ui_font_ru_16, 0);
+        /* [TEMP] самопроверка кириллицы в бинарнике — снять после проверки */
+        {
+            const lv_font_fmt_txt_glyph_dsc_t *gd = NULL;
+            if (((const lv_font_t *)&ui_font_ru_16)->get_glyph_dsc(
+                    (const lv_font_t *)&ui_font_ru_16, &gd, NULL, 0x0410)) {
+                ESP_LOGI("ui", "RU16: глиф 0x0410 есть, adv_w=%u", gd ? (unsigned)gd->adv_w : 0);
+            } else {
+                ESP_LOGE("ui", "RU16: глиф 0x0410 ОТСУТСТВУЕТ — шрифт в бинарнике без кириллицы");
+            }
+        }
+
         lv_obj_set_style_text_color(lbl, lv_color_hex(0xEAEFF5), 0);
         lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_CENTER, 0);
         lv_label_set_long_mode(lbl, LV_LABEL_LONG_DOT);

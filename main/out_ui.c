@@ -658,6 +658,7 @@ static lv_obj_t *ui_list_add_button(lv_obj_t *parent, const char *icon, const ch
     lv_obj_t *lbl = lv_label_create(btn);
     lv_label_set_text(lbl, txt);
     lv_obj_set_flex_grow(lbl, 1);
+    lv_label_set_long_mode(lbl, LV_LABEL_LONG_DOT);
     return btn;
 }
 
@@ -1251,10 +1252,14 @@ static void build_radio(lv_obj_t *c)
     lv_obj_set_style_text_font(nt, f_norm(), 0);
     lv_label_set_text(nt, S[STR_ST_NAME][s_lang]);
     lv_obj_align(nt, LV_ALIGN_TOP_LEFT, 40, 90);
+    lv_obj_set_width(nt, 420);
+    lv_obj_set_height(nt, LV_SIZE_CONTENT);
+    lv_obj_set_style_text_line_space(nt, 6, 0);
+    lv_label_set_long_mode(nt, LV_LABEL_LONG_DOT);
 
-    s_radio_name_ta = make_textarea(c, 40, 126, 420, false);
-
-    make_button(c, S[STR_ST_ADD][s_lang], 40, 186, 300, on_radio_add);
+    s_radio_name_ta = make_textarea(c, 40, 150, 420, false);        /* было 126 */
+    
+make_button(c, S[STR_ST_ADD][s_lang], 40, 204, 460, on_radio_add); /* было 186, 300 на 460 */
 
     radio_refresh();
 }
